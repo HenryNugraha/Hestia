@@ -26,6 +26,51 @@ fn thalia_merge_recommendation_id(
         .filter(|id| review_files.iter().any(|file| file.id == *id))
 }
 
+impl BrowseFilePrompt {
+    fn asks_about(&self, mod_id: u64, update_target_mod_id: Option<&str>) -> bool {
+        self.mod_id == mod_id && self.update_target_mod_id.as_deref() == update_target_mod_id
+    }
+}
+
+fn open_file_prompt_window(open: &mut Vec<BrowseFilePrompt>, mut prompt: BrowseFilePrompt) {
+    if let Some(same) = open
+        .iter_mut()
+        .find(|other| other.asks_about(prompt.mod_id, prompt.update_target_mod_id.as_deref()))
+    {
+        prompt.window_cascade_step = same.window_cascade_step;
+        *same = prompt;
+        return;
+    }
+    prompt.window_cascade_step = (0..)
+        .find(|step| open.iter().all(|other| other.window_cascade_step != *step))
+        .unwrap_or_default();
+    open.push(prompt);
+}
+
+fn page_details_over_the_limit(
+    cached: impl IntoIterator<Item = u64>,
+    in_use: &HashSet<u64>,
+    limit: usize,
+) -> Vec<u64> {
+    let cached: Vec<u64> = cached.into_iter().collect();
+    let excess = cached.len().saturating_sub(limit);
+    cached
+        .into_iter()
+        .filter(|mod_id| !in_use.contains(mod_id))
+        .take(excess)
+        .collect()
+}
+
+fn restore_page_details_of_file_question(
+    details: &mut HashMap<u64, Arc<BrowseDetailCache>>,
+    mod_id: u64,
+    details_when_asked: &Arc<BrowseDetailCache>,
+) {
+    details
+        .entry(mod_id)
+        .or_insert_with(|| details_when_asked.clone());
+}
+
 fn browse_selected_files_for_queued_download(
     file: &gamebanana::ModFile,
     selected_files: &[gamebanana::ModFile],
@@ -276,14 +321,14 @@ impl HestiaApp {
         self.browse_state.page_error = None;
         self.browse_state.refresh_page_cache_for_session = false;
         self.browse_state.selected_mod_id = None;
-        self.browse_state.details.clear();
+        self.browse_state.file_prompts.clear();
+        self.forget_page_details_without_an_install_under_way();
         self.browse_state.detail_request_attempts.clear();
         self.browse_state.character_categories_game_id = None;
         self.browse_state.character_categories.clear();
         self.browse_state.character_categories_loading = false;
         self.browse_state.selected_character_category = None;
         self.browse_detail_open = false;
-        self.browse_state.file_prompt = None;
         self.browse_state.pending_file_review = None;
         self.cancel_browse_full_image_requests();
     }
@@ -665,10 +710,10 @@ impl HestiaApp {
         self.browse_state.page_request_started_at = None;
         self.browse_state.page_error = None;
         self.browse_state.selected_mod_id = None;
-        self.browse_state.details.clear();
+        self.browse_state.file_prompts.clear();
+        self.forget_page_details_without_an_install_under_way();
         self.browse_state.detail_request_attempts.clear();
         self.browse_detail_open = false;
-        self.browse_state.file_prompt = None;
         self.browse_state.pending_file_review = None;
         self.cancel_browse_full_image_requests();
         self.clear_translation_caches();
@@ -834,7 +879,7 @@ impl HestiaApp {
         self.browse_state.page_request_started_at = None;
         self.browse_state.selected_mod_id = None;
         self.browse_detail_open = false;
-        self.browse_state.file_prompt = None;
+        self.browse_state.file_prompts.clear();
         self.browse_state.pending_file_review = None;
         self.browse_state.refresh_page_cache_for_session = true;
         self.cancel_browse_full_image_requests();
@@ -857,7 +902,7 @@ impl HestiaApp {
         self.browse_state.page_request_started_at = None;
         self.browse_state.selected_mod_id = None;
         self.browse_detail_open = false;
-        self.browse_state.file_prompt = None;
+        self.browse_state.file_prompts.clear();
         self.browse_state.pending_file_review = None;
         self.browse_state.refresh_page_cache_for_session = true;
         self.cancel_browse_full_image_requests();
@@ -1173,38 +1218,68 @@ impl HestiaApp {
         self.cancel_all_gif_work();
     }
 
+    fn pages_with_an_install_under_way(&self) -> HashSet<u64> {
+        let browse = &self.browse_state;
+        let mut pages: HashSet<u64> = browse
+            .pending_installs
+            .iter()
+            .map(|pending| pending.mod_id)
+            .collect();
+        pages.extend(browse.file_prompts.iter().map(|prompt| prompt.mod_id));
+        pages.extend(
+            self.game_overlay
+                .installs
+                .iter()
+                .filter(|install| {
+                    matches!(install.question, Some(OverlayInstallQuestion::File { .. }))
+                })
+                .map(|install| install.mod_id),
+        );
+        pages.extend(
+            self.state
+                .tasks
+                .iter()
+                .filter_map(|task| match &task.retry_payload {
+                    Some(TaskRetryPayload::BrowseDownload(payload))
+                        if self
+                            .window_task_part(task.id, Some(task.status))
+                            .is_some_and(WindowPart::running) =>
+                    {
+                        Some(payload.mod_id)
+                    }
+                    _ => None,
+                }),
+        );
+        pages
+    }
+
+    fn forget_page_details_without_an_install_under_way(&mut self) {
+        let keep = self.pages_with_an_install_under_way();
+        self.browse_state
+            .details
+            .retain(|mod_id, _| keep.contains(mod_id));
+    }
+
     fn prune_browse_detail_cache(&mut self) {
         if self.browse_state.details.len() <= BROWSE_DETAIL_CACHE_LIMIT {
             return;
         }
 
-        let selected = self.browse_state.selected_mod_id;
-        let loading = self.browse_state.loading_details.clone();
-        let pending_installs: HashSet<u64> = self
-            .browse_state
-            .pending_installs
-            .iter()
-            .map(|pending| pending.mod_id)
-            .collect();
-        let pending_file_review = self
-            .browse_state
-            .pending_file_review
-            .as_ref()
-            .map(|pending| pending.gb_id);
-        let mut removable = self
-            .browse_state
-            .details
-            .keys()
-            .copied()
-            .filter(|mod_id| Some(*mod_id) != selected)
-            .filter(|mod_id| !loading.contains_key(mod_id))
-            .filter(|mod_id| !pending_installs.contains(mod_id))
-            .filter(|mod_id| Some(*mod_id) != pending_file_review)
-            .collect::<Vec<_>>();
-        while self.browse_state.details.len() > BROWSE_DETAIL_CACHE_LIMIT {
-            let Some(mod_id) = removable.pop() else {
-                break;
-            };
+        let browse = &self.browse_state;
+        let mut in_use = self.pages_with_an_install_under_way();
+        in_use.extend(browse.loading_details.keys().copied());
+        in_use.extend(browse.selected_mod_id);
+        in_use.extend(
+            browse
+                .pending_file_review
+                .as_ref()
+                .map(|pending| pending.gb_id),
+        );
+        for mod_id in page_details_over_the_limit(
+            browse.details.keys().copied(),
+            &in_use,
+            BROWSE_DETAIL_CACHE_LIMIT,
+        ) {
             self.browse_state.details.remove(&mod_id);
         }
     }
@@ -1253,7 +1328,9 @@ impl HestiaApp {
             return;
         }
 
-        self.browse_state.file_prompt = None;
+        self.browse_state
+            .file_prompts
+            .retain(|prompt| !prompt.asks_about(link.mod_id, Some(mod_entry.id.as_str())));
         self.browse_state.pending_file_review = None;
 
         if let Some(evidence) = self.cached_grouped_evidence_for_mod(&mod_entry) {
@@ -1512,9 +1589,11 @@ impl HestiaApp {
             .filter(|files| !files.is_empty())
             .unwrap_or_else(|| source.file_set.selected_files_meta.clone());
         self.browse_state.pending_file_review = None;
-        self.browse_state.file_prompt = Some(BrowseFilePrompt {
+        open_file_prompt_window(&mut self.browse_state.file_prompts, BrowseFilePrompt {
             mod_id: pending.gb_id,
             game_id: target.game_id,
+            page_details: detail.clone(),
+            window_cascade_step: 0,
             files: review_files
                 .into_iter()
                 .map(|file| {
@@ -2886,9 +2965,11 @@ impl HestiaApp {
                             );
                         } else {
                             self.remove_task(pending.task_id);
-                            self.browse_state.file_prompt = Some(BrowseFilePrompt {
+                            open_file_prompt_window(&mut self.browse_state.file_prompts, BrowseFilePrompt {
                                 mod_id: pending.mod_id,
                                 game_id: pending.game_id.clone(),
+                                page_details: detail.clone(),
+                                window_cascade_step: 0,
                                 files: selectable
                                     .into_iter()
                                     .map(|candidate| BrowseSelectableFile {
@@ -2949,9 +3030,11 @@ impl HestiaApp {
                         }
                     } else {
                         self.remove_task(pending.task_id);
-                        self.browse_state.file_prompt = Some(BrowseFilePrompt {
+                        open_file_prompt_window(&mut self.browse_state.file_prompts, BrowseFilePrompt {
                             mod_id: pending.mod_id,
                             game_id: pending.game_id,
+                            page_details: detail.clone(),
+                            window_cascade_step: 0,
                             files: selectable
                                 .into_iter()
                                 .map(|file| BrowseSelectableFile {
@@ -3002,9 +3085,11 @@ impl HestiaApp {
                             }
                         } else {
                             self.remove_task(pending.task_id);
-                            self.browse_state.file_prompt = Some(BrowseFilePrompt {
+                            open_file_prompt_window(&mut self.browse_state.file_prompts, BrowseFilePrompt {
                                 mod_id: pending.mod_id,
                                 game_id: pending.game_id,
+                                page_details: detail.clone(),
+                                window_cascade_step: 0,
                                 files: selectable
                                     .into_iter()
                                     .map(|file| BrowseSelectableFile {
@@ -3062,17 +3147,15 @@ impl HestiaApp {
                 );
             }
             _ => {
-                if self.ask_game_overlay_for_file(
-                    pending.task_id,
-                    &selectable,
-                    detail.unsafe_content,
-                ) {
+                if self.ask_game_overlay_for_file(pending.task_id, &selectable, &detail) {
                     return;
                 }
                 self.remove_task(pending.task_id);
-                self.browse_state.file_prompt = Some(BrowseFilePrompt {
+                open_file_prompt_window(&mut self.browse_state.file_prompts, BrowseFilePrompt {
                     mod_id: pending.mod_id,
                     game_id: pending.game_id,
+                    page_details: detail.clone(),
+                    window_cascade_step: 0,
                     files: selectable
                         .into_iter()
                         .map(|file| BrowseSelectableFile {
@@ -3680,24 +3763,34 @@ impl HestiaApp {
         self.report_warn(message, Some(self.text().update_unavailable()));
     }
 
-    fn confirm_browse_file_prompt(&mut self) {
+    fn confirm_browse_file_prompt(&mut self, window: usize) {
         let action = self
             .browse_state
-            .file_prompt
-            .as_ref()
+            .file_prompts
+            .get(window)
             .and_then(|prompt| prompt.file_review.as_ref())
             .map(|review| review.recommended_action.unwrap_or(FileReviewAction::Update));
-        self.confirm_browse_file_prompt_action(action);
+        self.confirm_browse_file_prompt_action(window, action);
     }
 
-    fn confirm_browse_file_prompt_with_action(&mut self, action: FileReviewAction) {
-        self.confirm_browse_file_prompt_action(Some(action));
+    fn confirm_browse_file_prompt_with_action(&mut self, window: usize, action: FileReviewAction) {
+        self.confirm_browse_file_prompt_action(window, Some(action));
     }
 
-    fn confirm_browse_file_prompt_action(&mut self, review_action: Option<FileReviewAction>) {
-        let Some(prompt) = self.browse_state.file_prompt.take() else {
+    fn confirm_browse_file_prompt_action(
+        &mut self,
+        window: usize,
+        review_action: Option<FileReviewAction>,
+    ) {
+        if window >= self.browse_state.file_prompts.len() {
             return;
-        };
+        }
+        let prompt = self.browse_state.file_prompts.remove(window);
+        restore_page_details_of_file_question(
+            &mut self.browse_state.details,
+            prompt.mod_id,
+            &prompt.page_details,
+        );
         let review_action = review_action.filter(|_| prompt.file_review.is_some());
         if let Some(review) = prompt.file_review.as_ref() {
             let detail_matches_review = self
@@ -3713,7 +3806,7 @@ impl HestiaApp {
                     self.text().file_review_target_changed(),
                     Some(self.text().update_unavailable()),
                 );
-                self.browse_state.file_prompt = Some(prompt);
+                self.browse_state.file_prompts.insert(window, prompt);
                 return;
             }
             if !self.game_can_download_mods(&prompt.game_id) {
@@ -3721,7 +3814,7 @@ impl HestiaApp {
                     self.game_mod_setup_message(&prompt.game_id),
                     Some(self.text().install_unavailable()),
                 );
-                self.browse_state.file_prompt = Some(prompt);
+                self.browse_state.file_prompts.insert(window, prompt);
                 return;
             }
             if review_action != Some(FileReviewAction::InstallSeparate)
@@ -3731,7 +3824,7 @@ impl HestiaApp {
                     self.mod_action_lock_reason_by_id(target_id, ModMutationKind::UpdateExisting)
                 {
                     self.report_warn(lock_reason, Some(self.text().update_unavailable()));
-                    self.browse_state.file_prompt = Some(prompt);
+                    self.browse_state.file_prompts.insert(window, prompt);
                     return;
                 }
             }

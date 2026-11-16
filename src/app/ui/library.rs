@@ -10828,12 +10828,12 @@ impl HestiaApp {
 
         if !show_mod_detail {
             self.render_browse_detail_window(ui.ctx(), pane_rect);
-            self.render_browse_file_prompt(ui.ctx(), details_rect);
+            self.render_browse_file_prompts(ui.ctx(), details_rect);
             return;
         }
 
         let Some(selected_snapshot) = self.library_detail_selected_snapshot() else {
-            self.render_browse_file_prompt(ui.ctx(), details_rect);
+            self.render_browse_file_prompts(ui.ctx(), details_rect);
             return;
         };
         let selected = selected_snapshot.as_ref();
@@ -12861,7 +12861,7 @@ impl HestiaApp {
             self.set_selected_mod_id(None);
         }
         self.render_browse_screenshot_overlay(ui.ctx());
-        self.render_browse_file_prompt(ui.ctx(), details_rect);
+        self.render_browse_file_prompts(ui.ctx(), details_rect);
     }
 }
 

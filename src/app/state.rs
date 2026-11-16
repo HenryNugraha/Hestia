@@ -738,7 +738,7 @@ struct BrowseState {
     detail_request_attempts: HashMap<u64, Instant>,
     pending_installs: Vec<PendingBrowseInstall>,
     pending_file_review: Option<PendingModFileReview>,
-    file_prompt: Option<BrowseFilePrompt>,
+    file_prompts: Vec<BrowseFilePrompt>,
     screenshot_overlay: Option<BrowseOverlayImage>,
     overlay_scroll_accum: f32,
     overlay_scroll_last_event_at: f64,
@@ -969,6 +969,8 @@ struct UpdateCheckResult {
 struct BrowseFilePrompt {
     mod_id: u64,
     game_id: String,
+    page_details: Arc<BrowseDetailCache>,
+    window_cascade_step: usize,
     files: Vec<BrowseSelectableFile>,
     update_folder_name: Option<String>,
     update_target_mod_id: Option<String>,

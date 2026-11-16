@@ -2545,12 +2545,39 @@ impl HestiaApp {
             });
     }
 
-    fn render_browse_file_prompt(&mut self, ctx: &egui::Context, constrain_rect: egui::Rect) {
+    fn render_browse_file_prompts(&mut self, ctx: &egui::Context, constrain_rect: egui::Rect) {
+        let asked: Vec<(u64, Option<String>)> = self
+            .browse_state
+            .file_prompts
+            .iter()
+            .map(|prompt| (prompt.mod_id, prompt.update_target_mod_id.clone()))
+            .collect();
+        for (mod_id, update_target_mod_id) in asked {
+            let window = self
+                .browse_state
+                .file_prompts
+                .iter()
+                .position(|prompt| prompt.asks_about(mod_id, update_target_mod_id.as_deref()));
+            if let Some(window) = window {
+                self.render_browse_file_prompt(ctx, constrain_rect, window);
+            }
+        }
+    }
+
+    fn render_browse_file_prompt(
+        &mut self,
+        ctx: &egui::Context,
+        constrain_rect: egui::Rect,
+        window: usize,
+    ) {
+        const FIRST_WINDOW_OFFSET: egui::Vec2 = egui::vec2(16.0, 16.0);
+        const CASCADE_STEP: egui::Vec2 = egui::vec2(16.0, 72.0);
+
         let text = self.text();
         let Some(prompt_game_id) = self
             .browse_state
-            .file_prompt
-            .as_ref()
+            .file_prompts
+            .get(window)
             .map(|prompt| prompt.game_id.clone())
         else {
             return;
@@ -2559,8 +2586,8 @@ impl HestiaApp {
         let prompt_game_setup_message = self.game_mod_setup_message(&prompt_game_id);
         let translated_files_by_id: HashMap<u64, gamebanana::ModFile> = self
             .browse_state
-            .file_prompt
-            .as_ref()
+            .file_prompts
+            .get(window)
             .and_then(|prompt| self.browse_state.details.get(&prompt.mod_id))
             .and_then(|detail| detail.translated_profile.as_ref())
             .map(|profile| {
@@ -2575,15 +2602,23 @@ impl HestiaApp {
             .unwrap_or_default();
         let prompt_target_id = self
             .browse_state
-            .file_prompt
-            .as_ref()
+            .file_prompts
+            .get(window)
             .and_then(|prompt| prompt.update_target_mod_id.clone());
         let prompt_lock_reason = prompt_target_id.as_deref().and_then(|target_id| {
             self.mod_action_lock_reason_by_id(target_id, ModMutationKind::UpdateExisting)
         });
-        let Some(prompt) = self.browse_state.file_prompt.as_mut() else {
+        let Some(prompt) = self.browse_state.file_prompts.get_mut(window) else {
             return;
         };
+        let window_id = egui::Id::new((
+            BROWSE_FILE_PICKER_WINDOW_ID,
+            prompt.mod_id,
+            &prompt.update_target_mod_id,
+        ));
+        let window_pos = constrain_rect.min
+            + FIRST_WINDOW_OFFSET
+            + CASCADE_STEP * prompt.window_cascade_step as f32;
         let review_mode = prompt.file_review.is_some();
         let recommended_action = prompt
             .file_review
@@ -2622,10 +2657,7 @@ impl HestiaApp {
             .find(|c| c.id == prompt.mod_id)
             .map(|c| c.name.clone())
             .or_else(|| {
-                self.browse_state
-                    .details
-                    .get(&prompt.mod_id)
-                    .map(|d| d.profile.name.clone())
+                Some(prompt.page_details.profile.name.clone()).filter(|name| !name.is_empty())
             })
             .unwrap_or_else(|| format!("Mod {}", prompt.mod_id));
 
@@ -2645,8 +2677,8 @@ impl HestiaApp {
             14.0,
             14.0,
         ))
-        .id(egui::Id::new(BROWSE_FILE_PICKER_WINDOW_ID))
-        .default_pos(constrain_rect.min + egui::vec2(16.0, 16.0))
+        .id(window_id)
+        .default_pos(window_pos)
         .default_size(egui::vec2(420.0, 420.0))
         .order(egui::Order::Foreground)
         .resizable(false)
@@ -3114,14 +3146,14 @@ impl HestiaApp {
             });
         });
         if let Some(action) = review_action {
-            self.confirm_browse_file_prompt_with_action(action);
+            self.confirm_browse_file_prompt_with_action(window, action);
         } else if should_confirm {
-            self.confirm_browse_file_prompt();
+            self.confirm_browse_file_prompt(window);
         } else if should_dismiss {
             if let Some(target_id) = review_target_id.as_deref() {
                 self.dismiss_newer_files_notice(target_id, &dismissible_file_ids);
             }
-            self.browse_state.file_prompt = None;
+            self.browse_state.file_prompts.remove(window);
         } else if should_open_mod_page {
             if let Some(target_id) = review_target_id.as_deref() {
                 if let Some(target) = self.state.mods.iter().find(|entry| entry.id == target_id) {
@@ -3137,7 +3169,7 @@ impl HestiaApp {
                 }
             }
         } else if should_cancel || !open {
-            self.browse_state.file_prompt = None;
+            self.browse_state.file_prompts.remove(window);
         }
     }
 

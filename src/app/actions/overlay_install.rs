@@ -12,7 +12,7 @@ struct OverlayInstall {
 enum OverlayInstallQuestion {
     File {
         files: Vec<gamebanana::ModFile>,
-        unsafe_content: bool,
+        page_details: Arc<BrowseDetailCache>,
     },
     SameName(PendingConflict),
 }
@@ -122,7 +122,7 @@ impl HestiaApp {
                 };
                 let Some(OverlayInstallQuestion::File {
                     files,
-                    unsafe_content,
+                    page_details,
                 }) = &install.question
                 else {
                     return;
@@ -130,16 +130,21 @@ impl HestiaApp {
                 let Some(file) = files.iter().find(|file| file.id == file_id).cloned() else {
                     return;
                 };
-                let unsafe_content = *unsafe_content;
+                let page_details = page_details.clone();
                 install.question = None;
                 let (game_id, task_id) = (install.game_id.clone(), install.task_id);
+                restore_page_details_of_file_question(
+                    &mut self.browse_state.details,
+                    mod_id,
+                    &page_details,
+                );
                 self.queue_browse_download(
                     game_id,
                     mod_id,
                     file.clone(),
                     vec![file],
                     Some(task_id),
-                    unsafe_content,
+                    page_details.unsafe_content,
                     None,
                     None,
                     ModInstallState::Disabled,
@@ -312,7 +317,7 @@ impl HestiaApp {
         &mut self,
         task_id: u64,
         files: &[gamebanana::ModFile],
-        unsafe_content: bool,
+        page_details: &Arc<BrowseDetailCache>,
     ) -> bool {
         let Some(install) = self
             .game_overlay
@@ -324,7 +329,7 @@ impl HestiaApp {
         };
         install.question = Some(OverlayInstallQuestion::File {
             files: files.to_vec(),
-            unsafe_content,
+            page_details: page_details.clone(),
         });
         true
     }
@@ -657,7 +662,7 @@ impl HestiaApp {
             .window_downloads
             .retain(|download| download.game_id == game_id);
         self.track_window_downloads(game_id);
-        let asks_files = self.window_file_prompt(game_id);
+        let asks_files = self.window_file_prompts(game_id);
         let mut busy = false;
         let mut stages: Vec<InstallStage> = self
             .game_overlay
@@ -669,7 +674,7 @@ impl HestiaApp {
                     .iter()
                     .filter_map(|&task_id| self.window_part(task_id))
                     .collect();
-                if asks_files == Some(download.mod_id) {
+                if asks_files.contains(&download.mod_id) {
                     parts.push(WindowPart::Asking { downloaded: false });
                 }
                 busy |= parts.iter().any(|part| part.busy());
@@ -741,7 +746,8 @@ impl HestiaApp {
                 .map(|pending| (pending.mod_id, Some(pending.task_id))),
         );
         found.extend(
-            self.window_file_prompt(game_id)
+            self.window_file_prompts(game_id)
+                .into_iter()
                 .map(|mod_id| (mod_id, None)),
         );
         for (mod_id, task_id) in found {
@@ -798,12 +804,13 @@ impl HestiaApp {
         }
     }
 
-    fn window_file_prompt(&self, game_id: &str) -> Option<u64> {
+    fn window_file_prompts(&self, game_id: &str) -> Vec<u64> {
         self.browse_state
-            .file_prompt
-            .as_ref()
+            .file_prompts
+            .iter()
             .filter(|prompt| prompt.game_id == game_id && prompt.update_target_mod_id.is_none())
             .map(|prompt| prompt.mod_id)
+            .collect()
     }
 
     fn window_part(&self, task_id: u64) -> Option<WindowPart> {
@@ -914,6 +921,111 @@ mod window_download_tests {
     use super::*;
     use crate::overlay_protocol::InstallStage;
 
+    fn page_details(unsafe_content: bool) -> Arc<BrowseDetailCache> {
+        Arc::new(BrowseDetailCache {
+            profile: gamebanana::ProfileResponse::default(),
+            is_tool: false,
+            profile_cached_at: None,
+            markdown: String::new(),
+            unsafe_content,
+            updates: BrowseUpdatesState::Unrequested,
+            translated_profile: None,
+            translation_lang: None,
+            translation_loading: false,
+        })
+    }
+
+    #[test]
+    fn answering_a_file_question_brings_back_page_details_the_cache_dropped() {
+        let details_when_asked = page_details(true);
+        let mut dropped_since = HashMap::new();
+        restore_page_details_of_file_question(&mut dropped_since, 7, &details_when_asked);
+        assert!(Arc::ptr_eq(&dropped_since[&7], &details_when_asked));
+
+        let fetched_since = page_details(false);
+        let mut still_cached = HashMap::from([(7, fetched_since.clone())]);
+        restore_page_details_of_file_question(&mut still_cached, 7, &details_when_asked);
+        assert!(Arc::ptr_eq(&still_cached[&7], &fetched_since));
+    }
+
+    fn file_prompt(mod_id: u64, update_target_mod_id: Option<&str>) -> BrowseFilePrompt {
+        BrowseFilePrompt {
+            mod_id,
+            game_id: "endfield".to_owned(),
+            page_details: page_details(false),
+            window_cascade_step: 0,
+            files: Vec::new(),
+            update_folder_name: None,
+            update_target_mod_id: update_target_mod_id.map(str::to_owned),
+            post_install_rename_to: None,
+            install_state: ModInstallState::Auto,
+            preserve_existing_state: false,
+            file_review: None,
+        }
+    }
+
+    #[test]
+    fn a_second_file_window_opens_beside_the_first_instead_of_replacing_it() {
+        let mut open = Vec::new();
+        open_file_prompt_window(&mut open, file_prompt(7, None));
+        open_file_prompt_window(&mut open, file_prompt(8, None));
+        open_file_prompt_window(&mut open, file_prompt(7, Some("installed-mod")));
+
+        let windows: Vec<_> = open
+            .iter()
+            .map(|prompt| {
+                (
+                    prompt.mod_id,
+                    prompt.update_target_mod_id.as_deref(),
+                    prompt.window_cascade_step,
+                )
+            })
+            .collect();
+        assert_eq!(
+            windows,
+            [(7, None, 0), (8, None, 1), (7, Some("installed-mod"), 2)]
+        );
+    }
+
+    #[test]
+    fn asking_again_about_the_same_card_refreshes_its_window_in_place() {
+        let mut open = Vec::new();
+        open_file_prompt_window(&mut open, file_prompt(7, None));
+        open_file_prompt_window(&mut open, file_prompt(8, None));
+        let mut asked_again = file_prompt(8, None);
+        asked_again.preserve_existing_state = true;
+        open_file_prompt_window(&mut open, asked_again);
+
+        assert_eq!(open.len(), 2);
+        assert!(open[1].preserve_existing_state);
+        assert_eq!(open[1].window_cascade_step, 1);
+    }
+
+    #[test]
+    fn a_new_file_window_takes_the_cascade_place_a_closed_one_left() {
+        let mut open = Vec::new();
+        for mod_id in [7, 8, 9] {
+            open_file_prompt_window(&mut open, file_prompt(mod_id, None));
+        }
+        open.remove(1);
+        open_file_prompt_window(&mut open, file_prompt(10, None));
+
+        assert_eq!(open.last().map(|prompt| prompt.window_cascade_step), Some(1));
+    }
+
+    #[test]
+    fn a_page_with_an_open_file_question_is_never_dropped_for_space() {
+        let asked = HashSet::from([7]);
+        let dropped = page_details_over_the_limit([7, 8, 9, 10, 11], &asked, 4);
+        assert_eq!(dropped.len(), 1);
+        assert!(!dropped.contains(&7));
+
+        assert!(page_details_over_the_limit([7, 8, 9, 10], &asked, 4).is_empty());
+
+        let all_in_use = HashSet::from([7, 8, 9, 10, 11]);
+        assert!(page_details_over_the_limit([7, 8, 9, 10, 11], &all_in_use, 4).is_empty());
+    }
+
     #[test]
     fn overlay_questions_handoff_without_losing_file_or_conflict_state() {
         let file = gamebanana::ModFile {
@@ -931,7 +1043,7 @@ mod window_download_tests {
         let kept = handoff_overlay_question(
             OverlayInstallQuestion::File {
                 files: vec![file.clone()],
-                unsafe_content: true,
+                page_details: page_details(true),
             },
             &mut Vec::new(),
         );
@@ -939,10 +1051,11 @@ mod window_download_tests {
             kept,
             Some(OverlayInstallQuestion::File {
                 files,
-                unsafe_content: true
+                page_details,
             }) if files.len() == 1
                 && files[0].id == file.id
                 && files[0].file_name == file.file_name
+                && page_details.unsafe_content
         ));
 
         let conflict = PendingConflict {
@@ -976,7 +1089,7 @@ mod window_download_tests {
                 task_id: 11,
                 question: Some(OverlayInstallQuestion::File {
                     files: Vec::new(),
-                    unsafe_content: false,
+                    page_details: page_details(false),
                 }),
                 sent: None,
             },
@@ -987,7 +1100,7 @@ mod window_download_tests {
                 task_id: 22,
                 question: Some(OverlayInstallQuestion::File {
                     files: Vec::new(),
-                    unsafe_content: true,
+                    page_details: page_details(true),
                 }),
                 sent: None,
             },

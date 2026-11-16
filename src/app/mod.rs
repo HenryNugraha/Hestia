@@ -355,7 +355,7 @@ impl HestiaApp {
         let critical_window_open = !self.pending_imports.is_empty()
             || !self.pending_conflicts.is_empty()
             || self.framework_dialog_open()
-            || self.browse_state.file_prompt.is_some()
+            || !self.browse_state.file_prompts.is_empty()
             || self.browse_state.screenshot_overlay.is_some();
         if critical_window_open {
             return;

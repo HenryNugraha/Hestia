@@ -20,7 +20,7 @@ impl HestiaApp {
             || self.state.show_whats_new
             || self.state.show_feedback_survey
             || self.tool_launch_options_prompt.is_some()
-            || self.browse_state.file_prompt.is_some()
+            || !self.browse_state.file_prompts.is_empty()
             || self.pending_d3dx_foreground_conflict.is_some()
             || !self.pending_conflicts.is_empty()
             || self.framework_dialog_open()

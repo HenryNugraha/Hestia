@@ -248,7 +248,7 @@ impl HestiaApp {
         self.browse_thumb_textures.clear();
         self.browse_image_queue.clear();
         self.browse_image_inflight.clear();
-        self.browse_state.details.clear();
+        self.forget_page_details_without_an_install_under_way();
         self.browse_state.detail_request_attempts.clear();
         self.browse_state.screenshot_overlay = None;
         self.clear_translation_caches();
