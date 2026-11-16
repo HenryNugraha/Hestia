@@ -1013,6 +1013,56 @@ mod window_download_tests {
         assert_eq!(open.last().map(|prompt| prompt.window_cascade_step), Some(1));
     }
 
+    fn update_files_request(mod_entry_id: &str, page_id: u64) -> PendingModFileReview {
+        PendingModFileReview {
+            mod_entry_id: mod_entry_id.to_owned(),
+            game_id: "endfield".to_owned(),
+            gb_id: page_id,
+            is_tool: false,
+            source_url: String::new(),
+        }
+    }
+
+    fn waiting_mods(waiting: &[PendingModFileReview]) -> Vec<&str> {
+        waiting
+            .iter()
+            .map(|pending| pending.mod_entry_id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_second_update_files_request_waits_beside_the_first() {
+        let mut waiting = Vec::new();
+        wait_for_page_to_review_files(&mut waiting, update_files_request("first-mod", 7));
+        wait_for_page_to_review_files(&mut waiting, update_files_request("second-mod", 8));
+
+        let loaded = take_file_reviews_waiting_for_page(&mut waiting, 7);
+
+        assert_eq!(waiting_mods(&loaded), ["first-mod"]);
+        assert_eq!(waiting_mods(&waiting), ["second-mod"]);
+    }
+
+    #[test]
+    fn two_mods_of_one_page_both_get_their_update_files_window() {
+        let mut waiting = Vec::new();
+        wait_for_page_to_review_files(&mut waiting, update_files_request("first-mod", 7));
+        wait_for_page_to_review_files(&mut waiting, update_files_request("second-mod", 7));
+
+        let loaded = take_file_reviews_waiting_for_page(&mut waiting, 7);
+
+        assert_eq!(waiting_mods(&loaded), ["first-mod", "second-mod"]);
+        assert!(waiting.is_empty());
+    }
+
+    #[test]
+    fn asking_again_for_the_same_mod_keeps_one_waiting_request() {
+        let mut waiting = Vec::new();
+        wait_for_page_to_review_files(&mut waiting, update_files_request("first-mod", 7));
+        wait_for_page_to_review_files(&mut waiting, update_files_request("first-mod", 7));
+
+        assert_eq!(waiting_mods(&waiting), ["first-mod"]);
+    }
+
     #[test]
     fn a_page_with_an_open_file_question_is_never_dropped_for_space() {
         let asked = HashSet::from([7]);

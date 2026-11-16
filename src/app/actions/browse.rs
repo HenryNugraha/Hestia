@@ -47,6 +47,23 @@ fn open_file_prompt_window(open: &mut Vec<BrowseFilePrompt>, mut prompt: BrowseF
     open.push(prompt);
 }
 
+fn wait_for_page_to_review_files(
+    waiting: &mut Vec<PendingModFileReview>,
+    review: PendingModFileReview,
+) {
+    waiting.retain(|other| other.mod_entry_id != review.mod_entry_id);
+    waiting.push(review);
+}
+
+fn take_file_reviews_waiting_for_page(
+    waiting: &mut Vec<PendingModFileReview>,
+    page_id: u64,
+) -> Vec<PendingModFileReview> {
+    waiting
+        .extract_if(.., |pending| pending.gb_id == page_id)
+        .collect()
+}
+
 fn page_details_over_the_limit(
     cached: impl IntoIterator<Item = u64>,
     in_use: &HashSet<u64>,
@@ -329,7 +346,7 @@ impl HestiaApp {
         self.browse_state.character_categories_loading = false;
         self.browse_state.selected_character_category = None;
         self.browse_detail_open = false;
-        self.browse_state.pending_file_review = None;
+        self.browse_state.pending_file_reviews.clear();
         self.cancel_browse_full_image_requests();
     }
 
@@ -710,11 +727,9 @@ impl HestiaApp {
         self.browse_state.page_request_started_at = None;
         self.browse_state.page_error = None;
         self.browse_state.selected_mod_id = None;
-        self.browse_state.file_prompts.clear();
         self.forget_page_details_without_an_install_under_way();
         self.browse_state.detail_request_attempts.clear();
         self.browse_detail_open = false;
-        self.browse_state.pending_file_review = None;
         self.cancel_browse_full_image_requests();
         self.clear_translation_caches();
         self.request_browse_page_with_mode(1, true);
@@ -766,13 +781,12 @@ impl HestiaApp {
                     i += 1;
                 }
             }
-            if self
-                .browse_state
-                .pending_file_review
-                .as_ref()
-                .is_some_and(|pending| pending.gb_id == mod_id)
+            if !take_file_reviews_waiting_for_page(
+                &mut self.browse_state.pending_file_reviews,
+                mod_id,
+            )
+            .is_empty()
             {
-                self.browse_state.pending_file_review = None;
                 self.report_error_message(
                     self.text().browse_detail_failed_message(mod_id, "request timed out"),
                     Some(self.text().browse_detail_failed()),
@@ -879,8 +893,6 @@ impl HestiaApp {
         self.browse_state.page_request_started_at = None;
         self.browse_state.selected_mod_id = None;
         self.browse_detail_open = false;
-        self.browse_state.file_prompts.clear();
-        self.browse_state.pending_file_review = None;
         self.browse_state.refresh_page_cache_for_session = true;
         self.cancel_browse_full_image_requests();
         self.request_browse_page_with_mode(1, true);
@@ -902,8 +914,6 @@ impl HestiaApp {
         self.browse_state.page_request_started_at = None;
         self.browse_state.selected_mod_id = None;
         self.browse_detail_open = false;
-        self.browse_state.file_prompts.clear();
-        self.browse_state.pending_file_review = None;
         self.browse_state.refresh_page_cache_for_session = true;
         self.cancel_browse_full_image_requests();
         self.request_browse_page_with_mode(1, true);
@@ -999,10 +1009,11 @@ impl HestiaApp {
             let target = pending.update_target_id.as_deref()?;
             self.state.mods.iter().find(|entry| entry.id == target)?.source.as_ref()
         }).or_else(|| {
-            let pending = self.browse_state.pending_file_review.as_ref()?;
-            if pending.gb_id != mod_id {
-                return None;
-            }
+            let pending = self
+                .browse_state
+                .pending_file_reviews
+                .iter()
+                .find(|pending| pending.gb_id == mod_id)?;
             self.state
                 .mods
                 .iter()
@@ -1011,9 +1022,9 @@ impl HestiaApp {
         });
         let is_tool = self
             .browse_state
-            .pending_file_review
-            .as_ref()
-            .filter(|pending| pending.gb_id == mod_id)
+            .pending_file_reviews
+            .iter()
+            .find(|pending| pending.gb_id == mod_id)
             .map(|pending| pending.is_tool)
             .or_else(|| {
                 update_source
@@ -1077,13 +1088,12 @@ impl HestiaApp {
                     i += 1;
                 }
             }
-            if self
-                .browse_state
-                .pending_file_review
-                .as_ref()
-                .is_some_and(|pending| pending.gb_id == mod_id)
+            if !take_file_reviews_waiting_for_page(
+                &mut self.browse_state.pending_file_reviews,
+                mod_id,
+            )
+            .is_empty()
             {
-                self.browse_state.pending_file_review = None;
                 self.report_error_message(
                     self.text().browse_detail_failed_message(mod_id, "request unavailable"),
                     Some(self.text().browse_detail_failed()),
@@ -1271,8 +1281,8 @@ impl HestiaApp {
         in_use.extend(browse.selected_mod_id);
         in_use.extend(
             browse
-                .pending_file_review
-                .as_ref()
+                .pending_file_reviews
+                .iter()
                 .map(|pending| pending.gb_id),
         );
         for mod_id in page_details_over_the_limit(
@@ -1331,7 +1341,9 @@ impl HestiaApp {
         self.browse_state
             .file_prompts
             .retain(|prompt| !prompt.asks_about(link.mod_id, Some(mod_entry.id.as_str())));
-        self.browse_state.pending_file_review = None;
+        self.browse_state
+            .pending_file_reviews
+            .retain(|pending| pending.mod_entry_id != mod_entry.id);
 
         if let Some(evidence) = self.cached_grouped_evidence_for_mod(&mod_entry) {
             if let Some(profile) = evidence.profile {
@@ -1367,13 +1379,16 @@ impl HestiaApp {
                 source_url: link.url.clone(),
             });
         } else {
-            self.browse_state.pending_file_review = Some(PendingModFileReview {
-                mod_entry_id: mod_entry.id,
-                game_id: mod_entry.game_id,
-                gb_id: link.mod_id,
-                is_tool,
-                source_url: link.url.clone(),
-            });
+            wait_for_page_to_review_files(
+                &mut self.browse_state.pending_file_reviews,
+                PendingModFileReview {
+                    mod_entry_id: mod_entry.id,
+                    game_id: mod_entry.game_id,
+                    gb_id: link.mod_id,
+                    is_tool,
+                    source_url: link.url.clone(),
+                },
+            );
             if is_tool
                 || self.browse_state.details.contains_key(&link.mod_id)
                 || self.browse_state.loading_details.contains_key(&link.mod_id)
@@ -1422,11 +1437,9 @@ impl HestiaApp {
             .find(|entry| entry.id == pending.mod_entry_id)
             .cloned()
         else {
-            self.browse_state.pending_file_review = None;
             return;
         };
         let Some(source) = target.source.as_ref() else {
-            self.browse_state.pending_file_review = None;
             return;
         };
         let source_matches = source
@@ -1438,7 +1451,6 @@ impl HestiaApp {
                     && gamebanana::is_tool_url(&link.url) == pending.is_tool
             });
         if target.game_id != pending.game_id || !source_matches {
-            self.browse_state.pending_file_review = None;
             self.report_warn(
                 self.text().file_review_target_changed(),
                 Some(self.text().update_unavailable()),
@@ -1447,12 +1459,11 @@ impl HestiaApp {
         }
         let Some(detail) = self.browse_state.details.get(&pending.gb_id).cloned() else {
             let gb_id = pending.gb_id;
-            self.browse_state.pending_file_review = Some(pending);
+            wait_for_page_to_review_files(&mut self.browse_state.pending_file_reviews, pending);
             self.request_browse_detail(gb_id);
             return;
         };
         if detail.is_tool != pending.is_tool {
-            self.browse_state.pending_file_review = None;
             self.report_warn(
                 self.text().file_review_target_changed(),
                 Some(self.text().update_unavailable()),
@@ -1588,7 +1599,6 @@ impl HestiaApp {
             .map(|evidence| evidence.installed_files)
             .filter(|files| !files.is_empty())
             .unwrap_or_else(|| source.file_set.selected_files_meta.clone());
-        self.browse_state.pending_file_review = None;
         open_file_prompt_window(&mut self.browse_state.file_prompts, BrowseFilePrompt {
             mod_id: pending.gb_id,
             game_id: target.game_id,
@@ -2159,15 +2169,11 @@ impl HestiaApp {
                             i += 1;
                         }
                     }
-                    if self
-                        .browse_state
-                        .pending_file_review
-                        .as_ref()
-                        .is_some_and(|pending| pending.gb_id == mod_id)
-                    {
-                        if let Some(pending) = self.browse_state.pending_file_review.take() {
-                            self.resolve_mod_file_review(pending);
-                        }
+                    for pending in take_file_reviews_waiting_for_page(
+                        &mut self.browse_state.pending_file_reviews,
+                        mod_id,
+                    ) {
+                        self.resolve_mod_file_review(pending);
                     }
                 }
                 BrowseEvent::DetailWarning {
@@ -2206,14 +2212,10 @@ impl HestiaApp {
                             i += 1;
                         }
                     }
-                    if self
-                        .browse_state
-                        .pending_file_review
-                        .as_ref()
-                        .is_some_and(|pending| pending.gb_id == mod_id)
-                    {
-                        self.browse_state.pending_file_review = None;
-                    }
+                    take_file_reviews_waiting_for_page(
+                        &mut self.browse_state.pending_file_reviews,
+                        mod_id,
+                    );
                     self.report_error_message(
                         self.text().browse_detail_failed_message(mod_id, &error),
                         Some(self.text().browse_detail_failed()),

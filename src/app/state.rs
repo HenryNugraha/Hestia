@@ -737,7 +737,7 @@ struct BrowseState {
     loading_details: HashMap<u64, Instant>,
     detail_request_attempts: HashMap<u64, Instant>,
     pending_installs: Vec<PendingBrowseInstall>,
-    pending_file_review: Option<PendingModFileReview>,
+    pending_file_reviews: Vec<PendingModFileReview>,
     file_prompts: Vec<BrowseFilePrompt>,
     screenshot_overlay: Option<BrowseOverlayImage>,
     overlay_scroll_accum: f32,
