@@ -1520,6 +1520,26 @@ pub struct ModSourceData {
     pub refused_thalia_answer: Option<RefusedThaliaAnswer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub framework: Option<FrameworkRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untracked_link_baseline: Option<UntrackedLinkBaseline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_archive: Option<ImportedArchive>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash)]
+pub struct ImportedArchive {
+    pub md5: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidate_labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash)]
+pub struct UntrackedLinkBaseline {
+    pub page_id: u64,
+    #[serde(default)]
+    pub is_tool: bool,
+    #[serde(default)]
+    pub current_as_of_page_update_ts: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]

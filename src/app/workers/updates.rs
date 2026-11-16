@@ -156,6 +156,65 @@ async fn attach_wanted_file_listings(
     attached
 }
 
+async fn identified_untracked_file_sets(
+    client: &ClientWithMiddleware,
+    portable: &PortablePaths,
+    profile: &mut gamebanana::ProfileResponse,
+    target_items: &[UpdateCheckItem],
+    untracked_mod_folders: &HashMap<String, UntrackedModFolder>,
+    framework_copies: &HashSet<u64>,
+) -> HashMap<String, FileSetRecipe> {
+    let mut identified = HashMap::new();
+    for item in target_items {
+        let Some(folder) = untracked_mod_folders.get(&item.0) else {
+            continue;
+        };
+        if file_set_tracks_remote_files(&item.4) {
+            continue;
+        }
+        if let Some(file_set) = file_set_identified_by_imported_archive(
+            profile,
+            folder.imported_archive.as_ref(),
+            framework_copies,
+        ) {
+            identified.insert(item.0.clone(), file_set);
+            continue;
+        }
+        let candidates = untracked_match_candidates(profile, item.3, framework_copies);
+        if candidates.is_empty() || candidates.len() > FILE_LISTING_FETCH_LIMIT {
+            continue;
+        }
+        attach_wanted_file_listings(
+            client,
+            portable,
+            profile,
+            candidates.iter().map(|file| file.id).collect(),
+        )
+        .await;
+        if candidates
+            .iter()
+            .any(|file| !profile.file_listings.contains_key(&file.id))
+        {
+            continue;
+        }
+        let folder_root = folder.root.clone();
+        let Some(folder_paths) = tokio::task::spawn_blocking(move || {
+            importing::bundle::mod_folder_file_paths(&folder_root)
+        })
+        .await
+        .ok()
+        .flatten() else {
+            continue;
+        };
+        if let Some(file) =
+            file_matching_folder_contents(&candidates, &profile.file_listings, &folder_paths)
+        {
+            identified.insert(item.0.clone(), file_set_tracking_identified_file(file));
+        }
+    }
+    identified
+}
+
 fn update_check_group_key(item: &UpdateCheckItem) -> (String, u64, bool) {
     (item.1.clone(), item.2, item.5)
 }
@@ -191,6 +250,19 @@ fn merge_target_items_into_peer_group(
     (peer_items, target_positions)
 }
 
+fn group_items_with_identified_file_sets(
+    full_items: &[UpdateCheckItem],
+    identified_file_sets: &HashMap<String, FileSetRecipe>,
+) -> Vec<(Option<i64>, FileSetRecipe)> {
+    full_items
+        .iter()
+        .map(|item| match identified_file_sets.get(&item.0) {
+            Some(file_set) => (selected_file_baseline_ts(file_set), file_set.clone()),
+            None => (item.3, item.4.clone()),
+        })
+        .collect()
+}
+
 fn update_check_error_outcomes(
     target_items: &[UpdateCheckItem],
     error: String,
@@ -212,6 +284,7 @@ fn update_check_error_outcomes(
             profile: None,
             profile_cached_at: None,
             peer_fingerprint,
+            identified_file_set: None,
         })
         .collect()
 }
@@ -230,6 +303,7 @@ fn spawn_update_check_worker(
             let generation = request.generation;
             let peer_groups = group_update_check_items(request.peer_items);
             let mut target_groups = group_update_check_items(request.items);
+            let untracked_mod_folders = request.untracked_mod_folders;
             let mut watch_groups: HashMap<(String, u64, bool), Vec<FrameworkWatch>> = HashMap::new();
             for watch in request.framework_watches {
                 watch_groups
@@ -256,6 +330,14 @@ fn spawn_update_check_worker(
                         .get(&(game_id.clone(), gb_id, gb_is_tool))
                         .cloned()
                         .unwrap_or_default();
+                    let untracked_folders: HashMap<String, UntrackedModFolder> = target_items
+                        .iter()
+                        .filter_map(|item| {
+                            untracked_mod_folders
+                                .get(&item.0)
+                                .map(|folder| (item.0.clone(), folder.clone()))
+                        })
+                        .collect();
                     let (fingerprint_items, _) = merge_target_items_into_peer_group(
                         peer_items.clone(),
                         &target_items,
@@ -286,6 +368,7 @@ fn spawn_update_check_worker(
                                 profile,
                                 profile_cached_at,
                                  peer_fingerprint,
+                                identified_file_set: None,
                             }
                         };
                         match gamebanana::fetch_profile_async_typed(&client, gb_id, gb_is_tool).await
@@ -333,12 +416,19 @@ fn spawn_update_check_worker(
                                     .await;
                                 }
                                 attach_cached_file_listings(&portable, &mut profile).await;
+                                let identified_file_sets = identified_untracked_file_sets(
+                                    &client,
+                                    &portable,
+                                    &mut profile,
+                                    &target_items,
+                                    &untracked_folders,
+                                    &framework_copies,
+                                )
+                                .await;
                                 let (full_items, target_positions) =
                                     merge_target_items_into_peer_group(peer_items, &target_items);
-                                let group_items: Vec<_> = full_items
-                                    .iter()
-                                    .map(|item| (item.3, item.4.clone()))
-                                    .collect();
+                                let group_items =
+                                    group_items_with_identified_file_sets(&full_items, &identified_file_sets);
                                 let mut outfit_profile = profile_without_framework_copies(
                                     &profile,
                                     &framework_copies,
@@ -407,7 +497,7 @@ fn spawn_update_check_worker(
                                         } else {
                                             evaluation.state
                                         };
-                                        target_outcome(
+                                        let mut outcome = target_outcome(
                                             item,
                                             state,
                                             evaluation.signature,
@@ -416,7 +506,10 @@ fn spawn_update_check_worker(
                                             raw_json.clone(),
                                             Some(Box::new(profile.clone())),
                                             profile_cached_at,
-                                        )
+                                        );
+                                        outcome.identified_file_set =
+                                            identified_file_sets.get(&item.0).cloned();
+                                        outcome
                                     })
                                     .collect::<Vec<_>>();
                                 (outcomes, framework_reports)
@@ -495,6 +588,32 @@ mod update_grouping_tests {
         assert_eq!(positions, vec![1]);
         let target_ids: Vec<_> = targets.iter().map(|item| item.0.as_str()).collect();
         assert_eq!(target_ids, vec!["target"]);
+    }
+
+    #[test]
+    fn identified_file_replaces_the_untracked_item_in_the_evaluated_group() {
+        let peer = item("peer", "game", 7, false);
+        let mut target = item("target", "game", 7, false);
+        target.3 = Some(500);
+        let identified = FileSetRecipe {
+            selected_file_ids: vec![42],
+            selected_files_meta: vec![TrackedFileMeta {
+                file_id: 42,
+                date_added: 300,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let identified_file_sets = HashMap::from([("target".to_owned(), identified.clone())]);
+
+        assert_eq!(
+            group_items_with_identified_file_sets(&[peer, target.clone()], &identified_file_sets),
+            vec![(None, FileSetRecipe::default()), (Some(300), identified)]
+        );
+        assert_eq!(
+            group_items_with_identified_file_sets(&[target], &HashMap::new()),
+            vec![(Some(500), FileSetRecipe::default())]
+        );
     }
 
     #[test]

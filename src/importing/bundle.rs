@@ -430,6 +430,32 @@ pub fn mod_folder_state(root: &Path) -> Option<u64> {
     Some(hasher.digest())
 }
 
+pub fn mod_folder_file_paths(root: &Path) -> Option<Vec<String>> {
+    let mut files = Vec::new();
+    for entry in WalkDir::new(root).min_depth(1) {
+        let entry = entry.ok()?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let rel = entry.path().strip_prefix(root).ok()?;
+        let mut parts = rel.components().map(|part| part.as_os_str()).peekable();
+        if parts.peek().is_some_and(|first| *first == MOD_META_DIR) {
+            continue;
+        }
+        if parts.peek().is_some_and(|first| *first == DISABLED_CONTAINER) {
+            parts.next();
+        }
+        files.push(
+            parts
+                .map(|part| part.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/"),
+        );
+    }
+    files.sort();
+    Some(files)
+}
+
 pub fn remove_stale_bundle_dirs() {
     let Ok(entries) = fs::read_dir(persistence::runtime_temp_extract_dir()) else {
         return;
@@ -582,6 +608,25 @@ mod bundle_tests {
 
         write(&root, "b.ini", "b");
         assert_ne!(mod_folder_state(&root), Some(before));
+    }
+
+    #[test]
+    fn mod_folder_file_paths_lists_content_without_metadata_or_the_off_container() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("mod");
+        write(&root, "Mod.ini", "a");
+        write(&root, "Textures/Body.dds", "b");
+        write(&root, &format!("{MOD_META_DIR}/state.json"), "{}");
+        let expected = vec!["Mod.ini".to_owned(), "Textures/Body.dds".to_owned()];
+        assert_eq!(mod_folder_file_paths(&root), Some(expected.clone()));
+
+        let disabled = root.join(DISABLED_CONTAINER);
+        fs::create_dir_all(&disabled).unwrap();
+        fs::rename(root.join("Mod.ini"), disabled.join("Mod.ini")).unwrap();
+        fs::rename(root.join("Textures"), disabled.join("Textures")).unwrap();
+        assert_eq!(mod_folder_file_paths(&root), Some(expected));
+
+        assert_eq!(mod_folder_file_paths(&dir.path().join("missing")), None);
     }
 
     #[test]

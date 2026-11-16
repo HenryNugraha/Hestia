@@ -153,6 +153,97 @@ fn selected_file_baseline_ts(file_set: &FileSetRecipe) -> Option<i64> {
     file_set.selected_files_meta.iter().map(|file| file.date_added).max()
 }
 
+fn linked_page(source: &ModSourceData) -> Option<(u64, bool)> {
+    source
+        .gamebanana
+        .as_ref()
+        .map(|link| (link.mod_id, gamebanana::is_tool_url(&link.url)))
+}
+
+fn update_baseline_ts(source: &ModSourceData) -> Option<i64> {
+    selected_file_baseline_ts(&source.file_set).or_else(|| {
+        match source.untracked_link_baseline.as_ref() {
+            Some(baseline)
+                if linked_page(source) == Some((baseline.page_id, baseline.is_tool)) =>
+            {
+                baseline.current_as_of_page_update_ts
+            }
+            Some(_) => None,
+            None => source
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.update_ts)
+                .filter(|update_ts| *update_ts > 0),
+        }
+    })
+}
+
+fn page_update_ts(profile: &gamebanana::ProfileResponse) -> Option<i64> {
+    if gamebanana::is_unavailable(profile) {
+        return None;
+    }
+    profile
+        .date_updated
+        .or(Some(profile.date_modified))
+        .filter(|update_ts| *update_ts > 0)
+}
+
+fn pin_untracked_link_baseline(source: &mut ModSourceData, arriving_page_update_ts: Option<i64>) {
+    if file_set_tracks_remote_files(&source.file_set) {
+        source.untracked_link_baseline = None;
+        return;
+    }
+    let Some((page_id, is_tool)) = linked_page(source) else {
+        return;
+    };
+    source.untracked_link_baseline = Some(UntrackedLinkBaseline {
+        page_id,
+        is_tool,
+        current_as_of_page_update_ts: update_baseline_ts(source).or(arriving_page_update_ts),
+    });
+}
+
+fn store_checked_page(
+    source: &mut ModSourceData,
+    profile: Option<&gamebanana::ProfileResponse>,
+    snapshot: Option<GameBananaSnapshot>,
+    raw_json: Option<String>,
+    profile_cached_at: Option<DateTime<Utc>>,
+) {
+    if let Some(arriving) = snapshot {
+        pin_untracked_link_baseline(source, profile.and_then(page_update_ts));
+        store_snapshot_keeping_hidden_page_files(&mut source.snapshot, arriving);
+    }
+    if let Some(raw) = raw_json {
+        source.raw_profile_json = Some(raw);
+    }
+    if profile_cached_at.is_some() {
+        source.profile_cached_at = profile_cached_at;
+    }
+}
+
+fn link_source_to_page(source: &mut ModSourceData, page_id: u64, is_tool: bool) {
+    let already_linked = linked_page(source) == Some((page_id, is_tool));
+    source.gamebanana = Some(GameBananaLink {
+        mod_id: page_id,
+        url: gamebanana::browser_url_typed(page_id, is_tool),
+    });
+    if already_linked || file_set_tracks_remote_files(&source.file_set) {
+        return;
+    }
+    let pinned_to_page = source
+        .untracked_link_baseline
+        .as_ref()
+        .is_some_and(|baseline| baseline.page_id == page_id && baseline.is_tool == is_tool);
+    if !pinned_to_page {
+        source.untracked_link_baseline = Some(UntrackedLinkBaseline {
+            page_id,
+            is_tool,
+            current_as_of_page_update_ts: None,
+        });
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct FileSetUpdateEvaluation {
     state: ModUpdateState,
@@ -2508,6 +2599,252 @@ fn file_listing_ids_wanted(
     wanted
 }
 
+const CONTENT_MATCH_IGNORED_FILE_NAMES: [&str; 3] = ["desktop.ini", "thumbs.db", ".ds_store"];
+const CONTENT_MATCH_IGNORED_FOLDER_NAME: &str = "__macosx";
+
+fn name_without_disabled_prefix(name: &str) -> &str {
+    let Some(rest) = name.strip_prefix("disabled") else {
+        return name;
+    };
+    let rest = rest.trim_start_matches(['_', '-', ' ']);
+    if rest.is_empty() || rest.starts_with('.') {
+        name
+    } else {
+        rest
+    }
+}
+
+fn content_match_path_segments(raw_path: &str) -> Option<Vec<String>> {
+    let unified = raw_path.trim().replace('\\', "/").to_lowercase();
+    if unified.ends_with('/') {
+        return None;
+    }
+    let metadata_folder = MOD_META_DIR.to_lowercase();
+    let disabled_container = crate::model::DISABLED_CONTAINER.to_lowercase();
+    let segments: Vec<&str> = unified
+        .split('/')
+        .map(|segment| segment.trim().trim_end_matches(['.', ' ']))
+        .filter(|segment| !segment.is_empty() && *segment != disabled_container)
+        .collect();
+    let file_name = segments.last()?;
+    if CONTENT_MATCH_IGNORED_FILE_NAMES.contains(file_name)
+        || segments
+            .iter()
+            .any(|segment| *segment == CONTENT_MATCH_IGNORED_FOLDER_NAME || *segment == metadata_folder)
+    {
+        return None;
+    }
+    Some(
+        segments
+            .into_iter()
+            .map(|segment| name_without_disabled_prefix(segment).to_owned())
+            .collect(),
+    )
+}
+
+fn comparable_content_paths<'a>(raw_paths: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut entries: Vec<Vec<String>> = raw_paths
+        .into_iter()
+        .filter_map(content_match_path_segments)
+        .collect();
+    let folders: HashSet<String> = entries
+        .iter()
+        .flat_map(|segments| (1..segments.len()).map(|depth| segments[..depth].join("/")))
+        .collect();
+    entries.retain(|segments| !folders.contains(&segments.join("/")));
+    while let Some(wrapper) = entries.first().map(|segments| segments[0].clone())
+        && entries
+            .iter()
+            .all(|segments| segments.len() > 1 && segments[0] == wrapper)
+    {
+        for segments in &mut entries {
+            segments.remove(0);
+        }
+    }
+    let mut paths: Vec<String> = entries.iter().map(|segments| segments.join("/")).collect();
+    paths.sort_unstable();
+    paths
+}
+
+fn untracked_mod_folders(
+    items: &[UpdateCheckItem],
+    mods: &[ModEntry],
+) -> HashMap<String, UntrackedModFolder> {
+    let untracked_ids: HashSet<&str> = items
+        .iter()
+        .filter(|item| !file_set_tracks_remote_files(&item.4))
+        .map(|item| item.0.as_str())
+        .collect();
+    if untracked_ids.is_empty() {
+        return HashMap::new();
+    }
+    mods.iter()
+        .filter(|entry| {
+            untracked_ids.contains(entry.id.as_str()) && mod_framework_record(entry).is_none()
+        })
+        .map(|entry| {
+            (
+                entry.id.clone(),
+                UntrackedModFolder {
+                    root: entry.root_path.clone(),
+                    imported_archive: entry
+                        .source
+                        .as_ref()
+                        .and_then(|source| source.imported_archive.clone()),
+                },
+            )
+        })
+        .collect()
+}
+
+fn imported_archive_to_fingerprint(
+    source: &ImportSource,
+    choice: ConflictChoice,
+    recorded_by_its_own_install: bool,
+) -> Option<PathBuf> {
+    let ImportSource::Archive(archive) = source else {
+        return None;
+    };
+    if recorded_by_its_own_install
+        || choice == ConflictChoice::Merge
+        || importing::resolve_split_archive(archive).is_some()
+    {
+        return None;
+    }
+    Some(archive.clone())
+}
+
+fn remember_imported_archive(
+    source: &mut Option<ModSourceData>,
+    imported_archive_md5: Option<&str>,
+    candidate_labels: Vec<String>,
+) {
+    match imported_archive_md5 {
+        Some(md5) => {
+            source
+                .get_or_insert_with(ModSourceData::default)
+                .imported_archive = Some(ImportedArchive {
+                md5: md5.to_owned(),
+                candidate_labels,
+            });
+        }
+        None => {
+            if let Some(source) = source {
+                source.imported_archive = None;
+            }
+        }
+    }
+}
+
+fn mod_awaits_file_identification(mod_entry: &ModEntry) -> bool {
+    mod_framework_record(mod_entry).is_none()
+        && mod_entry.source.as_ref().is_some_and(|source| {
+            linked_page(source).is_some() && !file_set_tracks_remote_files(&source.file_set)
+        })
+}
+
+fn newest_page_file_with_md5<'a>(
+    page_files: &'a [gamebanana::ModFile],
+    archive_md5: &str,
+) -> Option<&'a gamebanana::ModFile> {
+    let archive_md5 = archive_md5.trim();
+    if archive_md5.is_empty() {
+        return None;
+    }
+    page_files
+        .iter()
+        .filter(|file| {
+            file.md5
+                .as_deref()
+                .is_some_and(|md5| md5.trim().eq_ignore_ascii_case(archive_md5))
+        })
+        .max_by_key(|file| (file.date_added, file.id))
+}
+
+fn file_set_identified_by_imported_archive(
+    profile: &gamebanana::ProfileResponse,
+    imported_archive: Option<&ImportedArchive>,
+    framework_copies: &HashSet<u64>,
+) -> Option<FileSetRecipe> {
+    let imported_archive = imported_archive?;
+    let page_files = untracked_match_candidates(profile, None, framework_copies);
+    let file = newest_page_file_with_md5(&page_files, &imported_archive.md5)?;
+    Some(FileSetRecipe {
+        selected_candidate_labels: imported_archive.candidate_labels.clone(),
+        ..file_set_tracking_identified_file(file)
+    })
+}
+
+fn untracked_match_candidates(
+    profile: &gamebanana::ProfileResponse,
+    current_as_of_page_update_ts: Option<i64>,
+    framework_copies: &HashSet<u64>,
+) -> Vec<gamebanana::ModFile> {
+    if gamebanana::is_unavailable(profile) {
+        return Vec::new();
+    }
+    let canonical = matcher_adapter::canonicalize_profile(profile);
+    if !canonical.ambiguous_ids.is_empty() {
+        return Vec::new();
+    }
+    downloadable_all_files(&canonical.profile)
+        .into_iter()
+        .filter(|file| !framework_copies.contains(&file.id))
+        .filter(|file| {
+            current_as_of_page_update_ts.is_none_or(|current_as_of| file.date_added <= current_as_of)
+        })
+        .cloned()
+        .collect()
+}
+
+fn file_matching_folder_contents<'a>(
+    candidates: &'a [gamebanana::ModFile],
+    file_listings: &std::collections::BTreeMap<u64, Vec<String>>,
+    folder_paths: &[String],
+) -> Option<&'a gamebanana::ModFile> {
+    let folder = comparable_content_paths(folder_paths.iter().map(String::as_str));
+    if folder.is_empty() {
+        return None;
+    }
+    let mut matching = None;
+    for file in candidates {
+        let listing = file_listings.get(&file.id)?;
+        if comparable_content_paths(listing.iter().map(String::as_str)) != folder {
+            continue;
+        }
+        if matching.is_some() {
+            return None;
+        }
+        matching = Some(file);
+    }
+    matching
+}
+
+fn file_set_tracking_identified_file(file: &gamebanana::ModFile) -> FileSetRecipe {
+    FileSetRecipe {
+        selected_file_ids: vec![file.id],
+        selected_file_names: vec![file.file_name.clone()],
+        selected_files_meta: vec![tracked_file_meta_from_mod_file(file)],
+        selected_candidate_labels: Vec::new(),
+    }
+}
+
+fn apply_identified_file_set(
+    source: &mut ModSourceData,
+    identified: FileSetRecipe,
+    update_found_for_identified_file: Option<&IgnoredUpdateSignature>,
+    profile: Option<&gamebanana::ProfileResponse>,
+) {
+    let ignored_page_update_is_current = source.ignored_update_signature.is_some()
+        && source.ignored_update_signature == profile.and_then(profile_update_signature);
+    if ignored_page_update_is_current
+        && let Some(update) = update_found_for_identified_file
+    {
+        source.ignored_update_signature = Some(update.clone());
+    }
+    source.file_set = identified;
+}
+
 fn recipe_tracks_file_id(
     file_set: &FileSetRecipe,
     resolved: &ResolvedTrackedFiles,
@@ -2974,10 +3311,15 @@ fn evaluate_file_set_update_group(
                     state: ModUpdateState::CheckSkipped,
                     signature: None,
                 },
-                ResolvedTrackedFiles::Untracked => FileSetUpdateEvaluation {
-                    state: determine_update_state(*local_ts, profile),
-                    signature: None,
-                },
+                ResolvedTrackedFiles::Untracked => {
+                    let state = determine_update_state(*local_ts, profile);
+                    FileSetUpdateEvaluation {
+                        state,
+                        signature: (state == ModUpdateState::UpdateAvailable)
+                            .then(|| profile_update_signature(profile))
+                            .flatten(),
+                    }
+                }
             }
         })
         .collect()
@@ -3353,12 +3695,7 @@ fn build_cached_update_evidence(
             .iter()
             .map(|mod_entry| {
                 let source = mod_entry.source.as_ref().expect("group source");
-                (
-                    selected_file_baseline_ts(&source.file_set)
-                        .or_else(|| source.snapshot.as_ref().and_then(|snapshot| snapshot.update_ts))
-                        .or_else(|| mod_entry.content_mtime.map(|mtime| mtime.timestamp())),
-                    source.file_set.clone(),
-                )
+                (update_baseline_ts(source), source.file_set.clone())
             })
             .collect();
         let framework_copies =
@@ -4131,9 +4468,7 @@ impl HestiaApp {
             source.snapshot.as_ref(),
             None,
         );
-        let local_sync_ts = selected_file_baseline_ts(&source.file_set)
-            .or_else(|| source.snapshot.as_ref().and_then(|s| s.update_ts))
-            .or_else(|| mod_entry.content_mtime.map(|t| t.timestamp()));
+        let local_sync_ts = update_baseline_ts(source);
         let file_set = source.file_set.clone();
         let mod_id = mod_entry.id.clone();
         let game_id = mod_entry.game_id.clone();
@@ -4171,9 +4506,7 @@ impl HestiaApp {
                     source.snapshot.as_ref(),
                     None,
                 );
-                let local_sync_ts = selected_file_baseline_ts(&source.file_set)
-                    .or_else(|| source.snapshot.as_ref().and_then(|snapshot| snapshot.update_ts))
-                    .or_else(|| mod_entry.content_mtime.map(|mtime| mtime.timestamp()));
+                let local_sync_ts = update_baseline_ts(source);
                 Some((
                     (
                         mod_entry.id.clone(),
@@ -4393,9 +4726,7 @@ impl HestiaApp {
             let Some(source) = mod_entry.source.as_ref() else {
                 continue;
             };
-            let local_sync_ts = selected_file_baseline_ts(&source.file_set)
-                .or_else(|| source.snapshot.as_ref().and_then(|s| s.update_ts))
-                .or_else(|| mod_entry.content_mtime.map(|t| t.timestamp()));
+            let local_sync_ts = update_baseline_ts(source);
 
             items.push((
                 mod_entry.id.clone(),
@@ -4477,6 +4808,7 @@ impl HestiaApp {
                     profile,
                     profile_cached_at,
                     peer_fingerprint,
+                    identified_file_set,
                 } = outcome;
                 let group_key = (game_id.clone(), gb_id, gb_is_tool);
                 if update_check_group_fingerprint_for_group(
@@ -4551,6 +4883,16 @@ impl HestiaApp {
                             .then(|| chrono::Utc::now() + chrono::Duration::minutes(30));
                         retry_schedule_changed = source.update_check_retry_after != retry_after;
                         source.update_check_retry_after = retry_after;
+                        if let Some(identified) = identified_file_set {
+                            apply_identified_file_set(
+                                source,
+                                identified,
+                                signature
+                                    .as_ref()
+                                    .filter(|_| state == ModUpdateState::UpdateAvailable),
+                                profile.as_deref(),
+                            );
+                        }
                         if let Some(profile) = profile.as_deref() {
                             let _ = hydrate_tracked_file_sizes(
                                 &mut source.file_set,
@@ -4565,15 +4907,13 @@ impl HestiaApp {
                             source.snapshot.as_ref(),
                             snapshot.as_ref(),
                         );
-                        if let Some(arriving) = snapshot {
-                            store_snapshot_keeping_hidden_page_files(&mut source.snapshot, arriving);
-                        }
-                        if let Some(raw) = raw_json {
-                            source.raw_profile_json = Some(raw);
-                        }
-                        if profile_cached_at.is_some() {
-                            source.profile_cached_at = profile_cached_at;
-                        }
+                        store_checked_page(
+                            source,
+                            profile.as_deref(),
+                            snapshot,
+                            raw_json,
+                            profile_cached_at,
+                        );
                         let raw_state = if has_local_changes {
                             ModUpdateState::ModifiedLocally
                         } else {
@@ -5380,6 +5720,7 @@ impl HestiaApp {
             preserve_existing_state,
             preserved_states,
             target_category_id,
+            imported_archive_md5,
         } = payload;
         let post_install_rename = pending_meta
             .as_ref()
@@ -5395,6 +5736,7 @@ impl HestiaApp {
         let mut first_mod_name = String::new();
         let mut primary_id = None;
         let mut newly_installed_ids = Vec::with_capacity(installed_paths.len());
+        let mut mods_to_identify_now = Vec::new();
 
         for (i, path) in installed_paths.iter().enumerate() {
             if let Some(mod_entry) = self
@@ -5414,6 +5756,18 @@ impl HestiaApp {
                         .resolve(mod_entry.unsafe_content_auto);
                 }
                 if pending_meta.is_none() {
+                    remember_imported_archive(
+                        &mut mod_entry.source,
+                        imported_archive_md5.as_deref(),
+                        installed_candidate_labels
+                            .iter()
+                            .filter(|(installed_path, _)| installed_path == path)
+                            .map(|(_, label)| label.clone())
+                            .collect(),
+                    );
+                    if imported_archive_md5.is_some() && mod_awaits_file_identification(mod_entry) {
+                        mods_to_identify_now.push(mod_entry.id.clone());
+                    }
                     let backend = self
                         .state
                         .games
@@ -5563,6 +5917,9 @@ impl HestiaApp {
             .collect();
         for game_id in affected_game_ids {
             self.reconcile_cached_grouped_update_states(Some(&game_id));
+        }
+        for mod_id in &mods_to_identify_now {
+            self.queue_update_check_for_mod(mod_id);
         }
         if let Some((target_mod_id, rename_to)) = post_install_rename {
             match self.rename_mod_folder(&target_mod_id, &rename_to) {
@@ -5869,6 +6226,7 @@ impl HestiaApp {
         source.history.downloaded_at = Some(now);
         source.history.updated_at = Some(now);
         source.ignored_update_signature = None;
+        source.imported_archive = None;
         if let Some(profile) = gb_profile {
             source.snapshot = Some(profile_to_snapshot(profile));
             source.raw_profile_json = serde_json::to_string(profile).ok();
@@ -5948,6 +6306,7 @@ impl HestiaApp {
             source.history.installed_at = Some(now);
             source.history.updated_at = Some(now);
             source.ignored_update_signature = None;
+            source.imported_archive = None;
             source.baseline_content_mtime = mod_entry.content_mtime;
             source.baseline_ini_hash = mod_entry.ini_hash.clone();
             source.accepted_local_changes = None;
@@ -6085,6 +6444,7 @@ impl HestiaApp {
             source.snapshot.as_ref(),
             Some(profile),
         );
+        pin_untracked_link_baseline(source, page_update_ts(profile));
         store_snapshot_keeping_hidden_page_files(
             &mut source.snapshot,
             profile_to_snapshot(profile),
@@ -7342,6 +7702,891 @@ mod update_signature_tests {
             source_metadata.raw_profile_json.as_deref(),
             serde_json::to_string(&fresh_profile).ok().as_deref()
         );
+    }
+
+    fn hand_linked_mod_entry(id: &str, seen_page: &gamebanana::ProfileResponse) -> ModEntry {
+        let mut mod_entry = cached_mod_entry(id, seen_page, Utc::now());
+        let source = mod_entry.source.as_mut().expect("source metadata");
+        source.file_set = FileSetRecipe::default();
+        source.snapshot = Some(profile_to_snapshot(seen_page));
+        mod_entry
+    }
+
+    fn freshly_hand_linked_mod_entry(id: &str, page: &gamebanana::ProfileResponse) -> ModEntry {
+        let mut mod_entry = cached_mod_entry(id, page, Utc::now());
+        let mut source = ModSourceData::default();
+        link_source_to_page(&mut source, page.id, false);
+        mod_entry.source = Some(source);
+        mod_entry
+    }
+
+    fn check_and_store_page(
+        mod_entry: &mut ModEntry,
+        page: &gamebanana::ProfileResponse,
+    ) -> ModUpdateState {
+        let source = mod_entry.source.as_mut().expect("source metadata");
+        let checked =
+            determine_file_set_update_state(&source.file_set, update_baseline_ts(source), page);
+        let cached_at = source
+            .profile_cached_at
+            .map_or_else(Utc::now, |cached_at| cached_at + chrono::Duration::seconds(1));
+        store_checked_page(
+            source,
+            Some(page),
+            Some(profile_to_snapshot(page)),
+            serde_json::to_string(page).ok(),
+            Some(cached_at),
+        );
+        checked
+    }
+
+    fn stored_update_evidence(mod_entry: &ModEntry) -> CachedUpdateEvidence {
+        build_cached_update_evidence(std::slice::from_ref(mod_entry), None)
+            .remove(&mod_entry.id)
+            .expect("cached evidence")
+    }
+
+    fn stored_baseline_ts(mod_entry: &ModEntry) -> Option<i64> {
+        update_baseline_ts(mod_entry.source.as_ref().expect("source metadata"))
+    }
+
+    #[test]
+    fn hand_linked_update_notice_survives_storing_the_checked_page() {
+        let seen_page = profile(vec![mod_file(10, "skin.zip", 100)], 100);
+        let mut mod_entry = hand_linked_mod_entry("skin", &seen_page);
+        assert_eq!(stored_update_evidence(&mod_entry).state, ModUpdateState::UpToDate);
+
+        let updated_page = profile(vec![mod_file(20, "skin-v2.zip", 200)], 200);
+        assert_eq!(
+            check_and_store_page(&mut mod_entry, &updated_page),
+            ModUpdateState::UpdateAvailable
+        );
+        assert_eq!(
+            stored_update_evidence(&mod_entry).state,
+            ModUpdateState::UpdateAvailable,
+            "storing the checked page must not hide the update it just found"
+        );
+
+        let saved = serde_json::to_value(mod_entry.source.as_ref().expect("source metadata"))
+            .expect("saved source");
+        mod_entry.source = Some(serde_json::from_value(saved).expect("reloaded source"));
+        assert_eq!(
+            stored_update_evidence(&mod_entry).state,
+            ModUpdateState::UpdateAvailable,
+            "the notice is still there after a restart"
+        );
+
+        assert_eq!(
+            check_and_store_page(&mut mod_entry, &updated_page),
+            ModUpdateState::UpdateAvailable,
+            "the next check finds the same update again"
+        );
+        HestiaApp::apply_sync_profile_metadata(
+            &mut mod_entry,
+            &updated_page,
+            Some(Utc::now() + chrono::Duration::hours(1)),
+        );
+        assert_eq!(
+            stored_update_evidence(&mod_entry).state,
+            ModUpdateState::UpdateAvailable,
+            "an image sync stores the page too"
+        );
+    }
+
+    #[test]
+    fn hand_linked_update_ignored_once_returns_when_the_page_changes_again() {
+        let seen_page = profile(vec![mod_file(10, "skin.zip", 100)], 100);
+        let mut mod_entry = hand_linked_mod_entry("skin", &seen_page);
+        check_and_store_page(&mut mod_entry, &profile(vec![mod_file(20, "skin-v2.zip", 200)], 200));
+
+        let evidence = stored_update_evidence(&mod_entry);
+        let ignored = evidence.signature.clone().expect("an update to ignore");
+        assert!(ignored.files.is_empty());
+        assert_eq!(ignored.profile_update_ts, Some(200));
+        assert!(!ignored.prearmed_next_update);
+        let source = mod_entry.source.as_mut().expect("source metadata");
+        source.ignored_update_signature = Some(ignored);
+        assert_eq!(
+            apply_ignored_update_override_with_signature(
+                source,
+                evidence.state,
+                evidence.signature,
+            ),
+            ModUpdateState::IgnoringUpdateOnce
+        );
+
+        check_and_store_page(&mut mod_entry, &profile(vec![mod_file(30, "skin-v3.zip", 300)], 300));
+        let evidence = stored_update_evidence(&mod_entry);
+        let source = mod_entry.source.as_mut().expect("source metadata");
+        assert_eq!(
+            apply_ignored_update_override_with_signature(
+                source,
+                evidence.state,
+                evidence.signature,
+            ),
+            ModUpdateState::UpdateAvailable
+        );
+        assert_eq!(source.ignored_update_signature, None);
+    }
+
+    #[test]
+    fn freshly_hand_linked_mod_counts_as_current_until_the_page_changes() {
+        let page = profile(vec![mod_file(10, "skin.zip", 100)], 100);
+        let mut mod_entry = freshly_hand_linked_mod_entry("skin", &page);
+        mod_entry.content_mtime = DateTime::from_timestamp(50, 0);
+        assert_eq!(stored_baseline_ts(&mod_entry), None);
+
+        assert_eq!(check_and_store_page(&mut mod_entry, &page), ModUpdateState::UpToDate);
+        assert_eq!(stored_baseline_ts(&mod_entry), Some(100));
+        assert_eq!(stored_update_evidence(&mod_entry).state, ModUpdateState::UpToDate);
+
+        let updated_page = profile(vec![mod_file(20, "skin-v2.zip", 200)], 200);
+        assert_eq!(
+            check_and_store_page(&mut mod_entry, &updated_page),
+            ModUpdateState::UpdateAvailable
+        );
+        assert_eq!(stored_baseline_ts(&mod_entry), Some(100));
+        assert_eq!(
+            stored_update_evidence(&mod_entry).state,
+            ModUpdateState::UpdateAvailable
+        );
+    }
+
+    #[test]
+    fn hand_link_to_another_page_forgets_the_old_page_date() {
+        let old_page = profile(vec![mod_file(10, "skin.zip", 500)], 500);
+        let mut mod_entry = hand_linked_mod_entry("skin", &old_page);
+        assert_eq!(stored_baseline_ts(&mod_entry), Some(500));
+
+        let source = mod_entry.source.as_mut().expect("source metadata");
+        link_source_to_page(source, old_page.id, false);
+        assert_eq!(update_baseline_ts(source), Some(500), "the same page keeps its date");
+
+        link_source_to_page(source, 2, false);
+        assert_eq!(update_baseline_ts(source), None);
+
+        let mut other_page = profile(vec![mod_file(30, "other.zip", 300)], 300);
+        other_page.id = 2;
+        assert_eq!(check_and_store_page(&mut mod_entry, &other_page), ModUpdateState::UpToDate);
+        assert_eq!(stored_baseline_ts(&mod_entry), Some(300));
+
+        let source = mod_entry.source.as_mut().expect("source metadata");
+        source.gamebanana = None;
+        link_source_to_page(source, 2, false);
+        assert_eq!(
+            update_baseline_ts(source),
+            Some(300),
+            "unlinking and linking the same page again keeps its date"
+        );
+    }
+
+    #[test]
+    fn only_a_mod_without_a_known_file_gets_an_untracked_link_baseline() {
+        let page = profile(vec![mod_file(10, "skin.zip", 100)], 150);
+        let mut installed = cached_mod_entry("installed", &page, Utc::now());
+        check_and_store_page(&mut installed, &page);
+        assert_eq!(
+            installed.source.as_ref().and_then(|source| source.untracked_link_baseline.clone()),
+            None
+        );
+        assert_eq!(stored_baseline_ts(&installed), Some(100));
+
+        let mut hand_linked = hand_linked_mod_entry("hand-linked", &page);
+        check_and_store_page(&mut hand_linked, &page);
+        assert_eq!(
+            hand_linked.source.as_ref().and_then(|source| source.untracked_link_baseline.clone()),
+            Some(UntrackedLinkBaseline {
+                page_id: page.id,
+                is_tool: false,
+                current_as_of_page_update_ts: Some(150),
+            })
+        );
+
+        hand_linked.source.as_mut().expect("source metadata").file_set =
+            fallback_file_set(&page.files[0]);
+        check_and_store_page(&mut hand_linked, &page);
+        assert_eq!(
+            hand_linked.source.as_ref().and_then(|source| source.untracked_link_baseline.clone()),
+            None
+        );
+    }
+
+    #[test]
+    fn unavailable_page_does_not_set_the_hand_link_date() {
+        let page = profile(vec![mod_file(10, "skin.zip", 100)], 100);
+        let mut mod_entry = freshly_hand_linked_mod_entry("skin", &page);
+        let mut hidden_page = profile(Vec::new(), 400);
+        hidden_page.is_private = true;
+
+        check_and_store_page(&mut mod_entry, &hidden_page);
+        assert_eq!(stored_baseline_ts(&mod_entry), None);
+
+        assert_eq!(check_and_store_page(&mut mod_entry, &page), ModUpdateState::UpToDate);
+        assert_eq!(stored_baseline_ts(&mod_entry), Some(100));
+    }
+
+    #[test]
+    fn source_saved_before_untracked_link_baselines_still_loads() {
+        let mut saved = serde_json::to_value(ModSourceData::default()).expect("saved source");
+        let fields = saved.as_object_mut().expect("source fields");
+        assert!(!fields.contains_key("untracked_link_baseline"));
+        fields.insert("ignore_update_always".to_owned(), serde_json::Value::Bool(true));
+
+        let loaded: ModSourceData = serde_json::from_value(saved).expect("loaded source");
+        assert!(loaded.ignore_update_always);
+        assert_eq!(loaded.untracked_link_baseline, None);
+    }
+
+    fn archive_lists(lists: &[(u64, &[&str])]) -> std::collections::BTreeMap<u64, Vec<String>> {
+        lists
+            .iter()
+            .map(|(file_id, paths)| (*file_id, folder_files(paths)))
+            .collect()
+    }
+
+    fn folder_files(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(|path| path.to_string()).collect()
+    }
+
+    fn file_identified_for_folder(
+        page: &gamebanana::ProfileResponse,
+        current_as_of_page_update_ts: Option<i64>,
+        lists: &[(u64, &[&str])],
+        folder: &[&str],
+    ) -> Option<u64> {
+        let candidates =
+            untracked_match_candidates(page, current_as_of_page_update_ts, &HashSet::new());
+        file_matching_folder_contents(&candidates, &archive_lists(lists), &folder_files(folder))
+            .map(|file| file.id)
+    }
+
+    fn check_item(mod_entry: &ModEntry) -> UpdateCheckItem {
+        let source = mod_entry.source.as_ref().expect("source metadata");
+        (
+            mod_entry.id.clone(),
+            mod_entry.game_id.clone(),
+            1,
+            update_baseline_ts(source),
+            source.file_set.clone(),
+            false,
+        )
+    }
+
+    #[test]
+    fn only_checked_hand_linked_mods_have_their_folder_compared() {
+        let page = profile(vec![mod_file(10, "skin.zip", 100)], 100);
+        let mut hand_linked = hand_linked_mod_entry("hand-linked", &page);
+        let added_from = ImportedArchive {
+            md5: OLD_ARCHIVE_MD5.to_owned(),
+            candidate_labels: vec!["Skin".to_owned()],
+        };
+        hand_linked
+            .source
+            .as_mut()
+            .expect("source metadata")
+            .imported_archive = Some(added_from.clone());
+        let mut other_game = hand_linked_mod_entry("other-game", &page);
+        other_game.game_id = "unreal-game".to_owned();
+        let installed = cached_mod_entry_with_file("installed", &page, &page.files[0]);
+        let mut framework = hand_linked_mod_entry("framework", &page);
+        framework.source.as_mut().expect("source metadata").framework =
+            Some(FrameworkRecord::default());
+        let not_checked = hand_linked_mod_entry("not-checked", &page);
+        let items = [&hand_linked, &other_game, &installed, &framework].map(check_item);
+        let mods = [hand_linked, other_game, installed, framework, not_checked];
+
+        assert_eq!(
+            untracked_mod_folders(&items, &mods),
+            HashMap::from([
+                (
+                    "hand-linked".to_owned(),
+                    UntrackedModFolder {
+                        root: PathBuf::from("hand-linked"),
+                        imported_archive: Some(added_from),
+                    },
+                ),
+                (
+                    "other-game".to_owned(),
+                    UntrackedModFolder {
+                        root: PathBuf::from("other-game"),
+                        imported_archive: None,
+                    },
+                ),
+            ])
+        );
+    }
+
+    #[test]
+    fn folder_and_archive_contents_compare_without_wrappers_case_or_on_off_names() {
+        let archive = comparable_content_paths([
+            "Skin v2\\",
+            "Skin v2",
+            "Skin v2\\Mod.ini",
+            "Skin v2\\Textures\\Body.dds",
+            "Skin v2\\DISABLED_Alt.ini",
+            "__MACOSX/Skin v2/._Mod.ini",
+            "Skin v2/Thumbs.db",
+        ]);
+        assert_eq!(archive, ["alt.ini", "mod.ini", "textures/body.dds"]);
+        assert_eq!(
+            comparable_content_paths([
+                "DISABLED Skin/mod.ini",
+                "DISABLED Skin/textures/body.dds",
+                "DISABLED Skin/alt.ini",
+                "DISABLED Skin/desktop.ini",
+            ]),
+            archive
+        );
+        assert_eq!(
+            comparable_content_paths(["disabled/mod.ini", "disabled/DISABLED.ini", "other/x.ini"]),
+            ["disabled/disabled.ini", "disabled/mod.ini", "other/x.ini"]
+        );
+    }
+
+    #[test]
+    fn a_name_kept_twice_in_the_archive_does_not_match_a_folder_that_has_it_once() {
+        assert_ne!(
+            comparable_content_paths(["mod.ini", "DISABLED_mod.ini", "body.dds"]),
+            comparable_content_paths(["mod.ini", "body.dds"])
+        );
+    }
+
+    #[test]
+    fn hand_linked_folder_is_identified_by_the_one_file_with_the_same_contents() {
+        let page = profile(
+            vec![mod_file(10, "skin.zip", 100), mod_file(11, "hair.zip", 100)],
+            100,
+        );
+        let lists: [(u64, &[&str]); 2] = [
+            (10, &["Skin/Mod.ini", "Skin/Body.dds"]),
+            (11, &["Hair/Mod.ini", "Hair/Hair.dds"]),
+        ];
+        assert_eq!(
+            file_identified_for_folder(&page, None, &lists, &["mod.ini", "body.dds"]),
+            Some(10)
+        );
+        assert_eq!(
+            file_identified_for_folder(&page, None, &lists, &["Mod.ini", "Hair.dds"]),
+            Some(11)
+        );
+    }
+
+    #[test]
+    fn unreal_package_folder_is_identified_by_its_package_files() {
+        let page = profile(
+            vec![mod_file(10, "outfit.zip", 100), mod_file(11, "hair.zip", 100)],
+            100,
+        );
+        let lists: [(u64, &[&str]); 2] = [
+            (
+                10,
+                &[
+                    "Outfit_P/Outfit_P.pak",
+                    "Outfit_P/Outfit_P.utoc",
+                    "Outfit_P/Outfit_P.ucas",
+                ],
+            ),
+            (11, &["Hair_P.pak"]),
+        ];
+        assert_eq!(
+            file_identified_for_folder(
+                &page,
+                None,
+                &lists,
+                &["Outfit_P.pak", "Outfit_P.ucas", "Outfit_P.utoc"],
+            ),
+            Some(10)
+        );
+        assert_eq!(file_identified_for_folder(&page, None, &lists, &["Hair_P.pak"]), Some(11));
+        assert_eq!(file_identified_for_folder(&page, None, &lists, &["Outfit_P.pak"]), None);
+    }
+
+    #[test]
+    fn folder_with_an_extra_or_missing_file_is_not_identified() {
+        let page = profile(vec![mod_file(10, "skin.zip", 100)], 100);
+        let lists: [(u64, &[&str]); 1] = [(10, &["Skin/Mod.ini", "Skin/Body.dds"])];
+        assert_eq!(
+            file_identified_for_folder(&page, None, &lists, &["mod.ini", "body.dds", "notes.txt"]),
+            None
+        );
+        assert_eq!(file_identified_for_folder(&page, None, &lists, &["mod.ini"]), None);
+        assert_eq!(file_identified_for_folder(&page, None, &lists, &[]), None);
+    }
+
+    #[test]
+    fn two_files_with_the_same_contents_identify_nothing() {
+        let page = profile(
+            vec![mod_file(10, "skin-v1.zip", 100), mod_file(20, "skin-v2.zip", 200)],
+            200,
+        );
+        let lists: [(u64, &[&str]); 2] = [
+            (10, &["Skin/Mod.ini", "Skin/Body.dds"]),
+            (20, &["Skin v2/Mod.ini", "Skin v2/Body.dds"]),
+        ];
+        assert_eq!(
+            file_identified_for_folder(&page, None, &lists, &["mod.ini", "body.dds"]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_file_without_a_known_archive_list_identifies_nothing() {
+        let page = profile(
+            vec![mod_file(10, "skin.zip", 100), mod_file(11, "hair.zip", 100)],
+            100,
+        );
+        let lists: [(u64, &[&str]); 1] = [(10, &["Skin/Mod.ini", "Skin/Body.dds"])];
+        assert_eq!(
+            file_identified_for_folder(&page, None, &lists, &["mod.ini", "body.dds"]),
+            None
+        );
+    }
+
+    #[test]
+    fn only_files_that_existed_at_the_hand_link_date_can_be_identified() {
+        let mut gone = mod_file(30, "gone.zip", 50);
+        gone.download_url = None;
+        let page = profile(
+            vec![mod_file(10, "skin.zip", 100), mod_file(20, "skin-v2.zip", 200), gone],
+            200,
+        );
+        let candidate_ids = |current_as_of, framework_copies: &[u64]| {
+            untracked_match_candidates(
+                &page,
+                current_as_of,
+                &framework_copies.iter().copied().collect(),
+            )
+            .iter()
+            .map(|file| file.id)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(candidate_ids(None, &[]), [10, 20]);
+        assert_eq!(candidate_ids(Some(100), &[]), [10]);
+        assert_eq!(candidate_ids(Some(99), &[]), Vec::<u64>::new());
+        assert_eq!(candidate_ids(None, &[10]), [20]);
+
+        let mut hidden_page = page.clone();
+        hidden_page.is_private = true;
+        assert!(untracked_match_candidates(&hidden_page, None, &HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn replacement_with_the_same_contents_does_not_clear_a_hand_linked_update_notice() {
+        let seen_page = profile(vec![mod_file(10, "skin.zip", 100)], 100);
+        let mut mod_entry = hand_linked_mod_entry("skin", &seen_page);
+        let replaced_page = profile(vec![mod_file(20, "skin.zip", 200)], 200);
+        assert_eq!(
+            check_and_store_page(&mut mod_entry, &replaced_page),
+            ModUpdateState::UpdateAvailable
+        );
+
+        let lists: [(u64, &[&str]); 1] = [(20, &["Skin/Mod.ini", "Skin/Body.dds"])];
+        assert_eq!(
+            file_identified_for_folder(
+                &replaced_page,
+                stored_baseline_ts(&mod_entry),
+                &lists,
+                &["mod.ini", "body.dds"],
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn identified_file_turns_a_hand_linked_mod_into_a_tracked_one() {
+        let page = profile(vec![mod_file(10, "skin.zip", 100)], 150);
+        let mut mod_entry = freshly_hand_linked_mod_entry("skin", &page);
+        let identified = file_set_tracking_identified_file(&page.files[0]);
+        assert_eq!(identified.selected_file_ids, [10]);
+        assert_eq!(identified.selected_file_names, ["skin.zip"]);
+        assert!(file_set_tracks_remote_files(&identified));
+
+        let source = mod_entry.source.as_mut().expect("source metadata");
+        apply_identified_file_set(source, identified.clone(), None, Some(&page));
+        assert_eq!(check_and_store_page(&mut mod_entry, &page), ModUpdateState::UpToDate);
+        let source = mod_entry.source.as_ref().expect("source metadata");
+        assert_eq!(source.file_set, identified);
+        assert_eq!(source.untracked_link_baseline, None);
+        assert_eq!(stored_baseline_ts(&mod_entry), Some(100));
+        assert_eq!(stored_update_evidence(&mod_entry).state, ModUpdateState::UpToDate);
+
+        let mut old_file = page.files[0].clone();
+        old_file.is_archived = true;
+        let mut updated_page = profile(vec![mod_file(20, "skin-v2.zip", 200)], 200);
+        updated_page.archived_files = vec![old_file];
+        assert_eq!(
+            check_and_store_page(&mut mod_entry, &updated_page),
+            ModUpdateState::UpdateAvailable
+        );
+        assert_eq!(
+            stored_update_evidence(&mod_entry).state,
+            ModUpdateState::UpdateAvailable
+        );
+    }
+
+    fn hand_linked_mod_ignoring_the_update_on(
+        updated_page: &gamebanana::ProfileResponse,
+    ) -> ModEntry {
+        let seen_page = profile(vec![mod_file(10, "skin.zip", 100)], 100);
+        let mut mod_entry = hand_linked_mod_entry("skin", &seen_page);
+        assert_eq!(
+            check_and_store_page(&mut mod_entry, updated_page),
+            ModUpdateState::UpdateAvailable
+        );
+        let ignored = stored_update_evidence(&mod_entry).signature;
+        assert!(ignored.is_some());
+        mod_entry
+            .source
+            .as_mut()
+            .expect("source metadata")
+            .ignored_update_signature = ignored;
+        mod_entry
+    }
+
+    fn page_with_archived_old_file(new_file_id: u64, update_ts: i64) -> gamebanana::ProfileResponse {
+        let mut old_file = mod_file(10, "skin.zip", 100);
+        old_file.is_archived = true;
+        let mut page = profile(vec![mod_file(new_file_id, "skin-v2.zip", update_ts)], update_ts);
+        page.archived_files = vec![old_file];
+        page
+    }
+
+    fn state_after_identifying_the_old_file(
+        mod_entry: &mut ModEntry,
+        page: &gamebanana::ProfileResponse,
+    ) -> ModUpdateState {
+        let identified = file_set_tracking_identified_file(&page.archived_files[0]);
+        let evaluation = evaluate_file_set_update_group(
+            &[(selected_file_baseline_ts(&identified), identified.clone())],
+            page,
+        )
+        .remove(0);
+        assert_eq!(evaluation.state, ModUpdateState::UpdateAvailable);
+        assert!(evaluation.signature.is_some());
+        let source = mod_entry.source.as_mut().expect("source metadata");
+        apply_identified_file_set(source, identified, evaluation.signature.as_ref(), Some(page));
+        apply_ignored_update_override_with_signature(source, evaluation.state, evaluation.signature)
+    }
+
+    #[test]
+    fn update_ignored_once_stays_ignored_when_the_file_is_identified_later() {
+        let updated_page = page_with_archived_old_file(20, 200);
+        let mut mod_entry = hand_linked_mod_ignoring_the_update_on(&updated_page);
+        assert_eq!(
+            state_after_identifying_the_old_file(&mut mod_entry, &updated_page),
+            ModUpdateState::IgnoringUpdateOnce
+        );
+    }
+
+    #[test]
+    fn update_ignored_once_returns_when_the_page_changed_before_the_file_was_identified() {
+        let mut mod_entry =
+            hand_linked_mod_ignoring_the_update_on(&page_with_archived_old_file(20, 200));
+        assert_eq!(
+            state_after_identifying_the_old_file(
+                &mut mod_entry,
+                &page_with_archived_old_file(30, 300)
+            ),
+            ModUpdateState::UpdateAvailable
+        );
+    }
+
+    const OLD_ARCHIVE_MD5: &str = "5d41402abc4b2a76b9719d911017c592";
+    const NEW_ARCHIVE_MD5: &str = "7d793037a0760186574b0282f2f435e7";
+
+    fn mod_file_with_md5(id: u64, file_name: &str, date_added: i64, md5: &str) -> gamebanana::ModFile {
+        let mut file = mod_file(id, file_name, date_added);
+        file.md5 = Some(md5.to_owned());
+        file
+    }
+
+    fn page_with_both_versions() -> gamebanana::ProfileResponse {
+        let mut old_file = mod_file_with_md5(10, "skin.zip", 100, OLD_ARCHIVE_MD5);
+        old_file.is_archived = true;
+        let mut page = profile(
+            vec![mod_file_with_md5(20, "skin-v2.zip", 200, NEW_ARCHIVE_MD5)],
+            200,
+        );
+        page.archived_files = vec![old_file];
+        page
+    }
+
+    fn file_identified_by_imported_archive(
+        page: &gamebanana::ProfileResponse,
+        archive_md5: &str,
+    ) -> Option<u64> {
+        let imported_archive = ImportedArchive {
+            md5: archive_md5.to_owned(),
+            candidate_labels: Vec::new(),
+        };
+        file_set_identified_by_imported_archive(page, Some(&imported_archive), &HashSet::new())
+            .map(|file_set| file_set.selected_file_ids[0])
+    }
+
+    fn identify_by_imported_archive(mod_entry: &mut ModEntry, page: &gamebanana::ProfileResponse) {
+        let folder = untracked_mod_folders(&[check_item(mod_entry)], std::slice::from_ref(mod_entry))
+            .remove(&mod_entry.id)
+            .expect("folder of a mod without a known file");
+        let identified = file_set_identified_by_imported_archive(
+            page,
+            folder.imported_archive.as_ref(),
+            &HashSet::new(),
+        )
+        .expect("identified file");
+        let source = mod_entry.source.as_mut().expect("source metadata");
+        apply_identified_file_set(source, identified, None, Some(page));
+    }
+
+    #[test]
+    fn source_saved_before_imported_archives_still_loads() {
+        let saved = serde_json::to_value(ModSourceData::default()).expect("saved source");
+        assert!(!saved
+            .as_object()
+            .expect("source fields")
+            .contains_key("imported_archive"));
+        let loaded: ModSourceData = serde_json::from_value(saved).expect("loaded source");
+        assert_eq!(loaded.imported_archive, None);
+
+        let mut remembered = None;
+        remember_imported_archive(&mut remembered, Some(OLD_ARCHIVE_MD5), vec!["Skin".to_owned()]);
+        let saved = serde_json::to_value(&remembered).expect("saved source");
+        let reloaded: Option<ModSourceData> = serde_json::from_value(saved).expect("reloaded source");
+        assert_eq!(reloaded, remembered);
+    }
+
+    #[test]
+    fn only_a_whole_archive_added_by_hand_is_fingerprinted() {
+        let archive = ImportSource::Archive(PathBuf::from("skin.zip"));
+        for choice in [ConflictChoice::KeepBoth, ConflictChoice::Replace] {
+            assert_eq!(
+                imported_archive_to_fingerprint(&archive, choice, false),
+                Some(PathBuf::from("skin.zip"))
+            );
+        }
+        assert_eq!(
+            imported_archive_to_fingerprint(&archive, ConflictChoice::Merge, false),
+            None
+        );
+        assert_eq!(
+            imported_archive_to_fingerprint(&archive, ConflictChoice::Replace, true),
+            None
+        );
+        assert_eq!(
+            imported_archive_to_fingerprint(
+                &ImportSource::Folder(PathBuf::from("skin")),
+                ConflictChoice::Replace,
+                false,
+            ),
+            None
+        );
+        for one_volume_of_several in ["skin.7z.001", "skin.part1.rar"] {
+            assert_eq!(
+                imported_archive_to_fingerprint(
+                    &ImportSource::Archive(PathBuf::from(one_volume_of_several)),
+                    ConflictChoice::Replace,
+                    false,
+                ),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn imported_archive_fingerprint_is_the_md5_of_its_bytes() {
+        let folder = tempfile::tempdir().expect("temp folder");
+        let archive = folder.path().join("skin.zip");
+        fs::write(&archive, b"hello").expect("archive");
+        let running = Arc::new(AtomicBool::new(false));
+        assert_eq!(
+            md5_of_imported_archive(&archive, &running).expect("fingerprint"),
+            Some(OLD_ARCHIVE_MD5.to_owned())
+        );
+        assert_eq!(
+            md5_of_imported_archive(&folder.path().join("gone.zip"), &running)
+                .expect("a missing archive does not fail the import"),
+            None
+        );
+        let canceled = Arc::new(AtomicBool::new(true));
+        assert!(md5_of_imported_archive(&archive, &canceled).is_err());
+    }
+
+    #[test]
+    fn archive_import_is_remembered_and_a_merge_or_folder_import_forgets_it() {
+        let mut source = None;
+        remember_imported_archive(&mut source, None, Vec::new());
+        assert_eq!(source, None);
+
+        remember_imported_archive(&mut source, Some(OLD_ARCHIVE_MD5), vec!["Skin".to_owned()]);
+        let remembered = source.as_ref().expect("source metadata");
+        assert_eq!(linked_page(remembered), None);
+        assert_eq!(
+            remembered.imported_archive,
+            Some(ImportedArchive {
+                md5: OLD_ARCHIVE_MD5.to_owned(),
+                candidate_labels: vec!["Skin".to_owned()],
+            })
+        );
+
+        remember_imported_archive(&mut source, Some(NEW_ARCHIVE_MD5), Vec::new());
+        assert_eq!(
+            source
+                .as_ref()
+                .and_then(|source| source.imported_archive.as_ref())
+                .map(|imported_archive| imported_archive.md5.as_str()),
+            Some(NEW_ARCHIVE_MD5)
+        );
+
+        remember_imported_archive(&mut source, None, Vec::new());
+        assert_eq!(source, Some(ModSourceData::default()));
+    }
+
+    #[test]
+    fn mod_added_from_an_archive_is_identified_by_the_file_with_the_same_fingerprint() {
+        let mut page = page_with_both_versions();
+        page.files.push(mod_file(30, "no-fingerprint.zip", 300));
+
+        assert_eq!(file_identified_by_imported_archive(&page, OLD_ARCHIVE_MD5), Some(10));
+        assert_eq!(
+            file_identified_by_imported_archive(
+                &page,
+                &format!("  {}  ", NEW_ARCHIVE_MD5.to_uppercase()),
+            ),
+            Some(20)
+        );
+        assert_eq!(
+            file_identified_by_imported_archive(&page, "00000000000000000000000000000000"),
+            None
+        );
+        assert_eq!(file_identified_by_imported_archive(&page, ""), None);
+        assert_eq!(
+            file_set_identified_by_imported_archive(&page, None, &HashSet::new()),
+            None
+        );
+    }
+
+    #[test]
+    fn fingerprint_tells_versions_with_the_same_contents_apart() {
+        let page = page_with_both_versions();
+        let lists: [(u64, &[&str]); 2] = [
+            (10, &["Skin/Mod.ini", "Skin/Body.dds"]),
+            (20, &["Skin v2/Mod.ini", "Skin v2/Body.dds"]),
+        ];
+        assert_eq!(
+            file_identified_for_folder(&page, None, &lists, &["mod.ini", "body.dds"]),
+            None
+        );
+        assert_eq!(file_identified_by_imported_archive(&page, OLD_ARCHIVE_MD5), Some(10));
+        assert_eq!(file_identified_by_imported_archive(&page, NEW_ARCHIVE_MD5), Some(20));
+    }
+
+    #[test]
+    fn the_same_archive_uploaded_twice_identifies_the_newest_upload() {
+        let page = profile(
+            vec![
+                mod_file_with_md5(10, "skin.zip", 100, OLD_ARCHIVE_MD5),
+                mod_file_with_md5(30, "skin-reupload.zip", 300, OLD_ARCHIVE_MD5),
+                mod_file_with_md5(20, "skin-again.zip", 200, OLD_ARCHIVE_MD5),
+            ],
+            300,
+        );
+        assert_eq!(file_identified_by_imported_archive(&page, OLD_ARCHIVE_MD5), Some(30));
+    }
+
+    #[test]
+    fn fingerprint_never_identifies_a_framework_copy_or_a_file_of_a_hidden_page() {
+        let page = page_with_both_versions();
+        let imported_archive = ImportedArchive {
+            md5: OLD_ARCHIVE_MD5.to_owned(),
+            candidate_labels: Vec::new(),
+        };
+        assert_eq!(
+            file_set_identified_by_imported_archive(
+                &page,
+                Some(&imported_archive),
+                &HashSet::from([10]),
+            ),
+            None
+        );
+
+        let mut hidden_page = page;
+        hidden_page.is_private = true;
+        assert_eq!(file_identified_by_imported_archive(&hidden_page, OLD_ARCHIVE_MD5), None);
+    }
+
+    #[test]
+    fn file_identified_by_fingerprint_keeps_the_parts_picked_from_the_archive() {
+        let page = page_with_both_versions();
+        let imported_archive = ImportedArchive {
+            md5: NEW_ARCHIVE_MD5.to_owned(),
+            candidate_labels: vec!["Skin".to_owned(), "Hair".to_owned()],
+        };
+        let identified =
+            file_set_identified_by_imported_archive(&page, Some(&imported_archive), &HashSet::new())
+                .expect("identified file");
+        assert_eq!(
+            identified,
+            FileSetRecipe {
+                selected_candidate_labels: vec!["Skin".to_owned(), "Hair".to_owned()],
+                ..file_set_tracking_identified_file(&page.files[0])
+            }
+        );
+        assert_eq!(identified.selected_file_names, ["skin-v2.zip"]);
+    }
+
+    #[test]
+    fn mod_added_from_an_old_archive_shows_the_update_once_it_is_linked() {
+        let page = page_with_both_versions();
+        let mut mod_entry = freshly_hand_linked_mod_entry("skin", &page);
+        assert!(!mod_awaits_file_identification(&ModEntry {
+            source: None,
+            ..mod_entry.clone()
+        }));
+        remember_imported_archive(&mut mod_entry.source, Some(OLD_ARCHIVE_MD5), Vec::new());
+        assert!(mod_awaits_file_identification(&mod_entry));
+
+        identify_by_imported_archive(&mut mod_entry, &page);
+        assert!(!mod_awaits_file_identification(&mod_entry));
+        assert_eq!(
+            check_and_store_page(&mut mod_entry, &page),
+            ModUpdateState::UpdateAvailable
+        );
+        assert_eq!(
+            stored_update_evidence(&mod_entry).state,
+            ModUpdateState::UpdateAvailable
+        );
+    }
+
+    #[test]
+    fn adding_the_new_version_by_hand_clears_a_hand_linked_update_notice() {
+        let seen_page = profile(
+            vec![mod_file_with_md5(10, "skin.zip", 100, OLD_ARCHIVE_MD5)],
+            100,
+        );
+        let mut mod_entry = hand_linked_mod_entry("skin", &seen_page);
+        let updated_page = page_with_both_versions();
+        assert_eq!(
+            check_and_store_page(&mut mod_entry, &updated_page),
+            ModUpdateState::UpdateAvailable
+        );
+        assert_eq!(stored_baseline_ts(&mod_entry), Some(100));
+
+        remember_imported_archive(&mut mod_entry.source, Some(NEW_ARCHIVE_MD5), Vec::new());
+        identify_by_imported_archive(&mut mod_entry, &updated_page);
+        assert_eq!(
+            mod_entry
+                .source
+                .as_ref()
+                .expect("source metadata")
+                .file_set
+                .selected_file_ids,
+            [20],
+            "a file added after the remembered page date is still exact"
+        );
+        assert_eq!(
+            check_and_store_page(&mut mod_entry, &updated_page),
+            ModUpdateState::UpToDate
+        );
+        assert_eq!(stored_update_evidence(&mod_entry).state, ModUpdateState::UpToDate);
     }
 
     #[test]

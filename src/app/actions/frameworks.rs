@@ -1689,6 +1689,7 @@ impl HestiaApp {
             source.snapshot = None;
             source.raw_profile_json = None;
             source.file_set = FileSetRecipe::default();
+            source.imported_archive = None;
             source.baseline_content_mtime = content_mtime;
             source.baseline_ini_hash = ini_hash;
             source.accepted_local_changes = None;

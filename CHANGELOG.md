@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.10.2-alpha] - 2026-xx-xx
+
+### Added
+
+
+### Fixed
+
+
+### Changed
+
+
 ## [1.10.1] - 2026-11-15
 
 ### Added

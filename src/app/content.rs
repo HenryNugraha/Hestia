@@ -4,10 +4,10 @@ use crate::model::{ContentSurveyQuestion, L10n, a, l10n, q};
 // Add empty string "" to skip a language.
 
 pub(crate) const WHATS_NEW_DATE: L10n = l10n(
-    "15 November 2026",
-    "15 Nopember 2026",
-    "2026年 11月 15日",
-    "15 ноября 2026",
+    "xx yy 2026",
+    "xx yy 2026",
+    "2026年 yy月 xx日",
+    "xx yy 2026",
 );
 pub(crate) const WHATS_NEW_HIGHLIGHTS: &[L10n] = &[
     l10n(

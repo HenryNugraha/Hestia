@@ -126,6 +126,7 @@ fn spawn_install_workers(
                         target_root,
                         gb_profile,
                         expected_manifest,
+                        archive_to_fingerprint,
                     } => {
                         let prepared = prepared_cache.lock().unwrap().remove(&job_id);
                         let Some(prepared) = prepared else {
@@ -153,7 +154,13 @@ fn spawn_install_workers(
                                     Vec<PathBuf>,
                                     Vec<(PathBuf, String)>,
                                     Vec<String>,
+                                    Option<String>,
                                 )> {
+                                let imported_archive_md5 = archive_to_fingerprint
+                                    .as_deref()
+                                    .map(|archive| md5_of_imported_archive(archive, &cancel))
+                                    .transpose()?
+                                    .flatten();
                                 fs::create_dir_all(&target_root)?;
                                 if candidate_indices.len() != preferred_names.len()
                                     || candidate_indices.len() != candidate_install_states.len()
@@ -208,18 +215,29 @@ fn spawn_install_workers(
                                         .push((installed_path, candidate.label.clone()));
                                 }
 
-                                Ok((installed_paths, installed_candidate_labels, Vec::new()))
+                                Ok((
+                                    installed_paths,
+                                    installed_candidate_labels,
+                                    Vec::new(),
+                                    imported_archive_md5,
+                                ))
                             },
                             )
                             .await;
                         match result {
-                            Ok(Ok((installed_paths, installed_candidate_labels, rel_paths))) => {
+                            Ok(Ok((
+                                installed_paths,
+                                installed_candidate_labels,
+                                rel_paths,
+                                imported_archive_md5,
+                            ))) => {
                                 let _ = tx.send(InstallEvent::InstallDone {
                                     job_id,
                                     installed_paths,
                                     installed_candidate_labels,
                                     gb_profile,
                                     rel_paths,
+                                    imported_archive_md5,
                                 });
                             }
                             Ok(Err(err)) => {
@@ -457,6 +475,17 @@ fn framework_scans_for_prepared_import(
         .filter(|_| prepared.source_is_archive)
         .map(|temp_dir| temp_dir.path());
     frameworks::scan_candidates(&candidate_roots, extraction_root, context)
+}
+
+fn md5_of_imported_archive(
+    archive: &Path,
+    cancel: &importing::CancelFlag,
+) -> Result<Option<String>> {
+    match importing::bundle::file_md5_hex(archive, cancel) {
+        Ok(md5) => Ok(Some(md5)),
+        Err(err) if err.to_string() == importing::CANCELLED_ERROR => Err(err),
+        Err(_) => Ok(None),
+    }
 }
 
 struct SplitFrameworkChild {

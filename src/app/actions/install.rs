@@ -173,6 +173,7 @@ impl HestiaApp {
                     installed_candidate_labels,
                     gb_profile,
                     rel_paths,
+                    imported_archive_md5,
                 } => {
                     self.pending_known_installed_paths
                         .extend(installed_paths.iter().cloned());
@@ -235,6 +236,7 @@ impl HestiaApp {
                             preserve_existing_state,
                             preserved_states,
                             target_category_id,
+                            imported_archive_md5,
                         },
                     );
                     if self.install_batch_active {
@@ -533,6 +535,12 @@ impl HestiaApp {
                 return;
             }
         }
+        let archive_to_fingerprint = imported_archive_to_fingerprint(
+            &job.source,
+            choice,
+            self.pending_browse_install_meta.contains_key(&job_id)
+                || self.frameworks.arrivals.contains_key(&job_id),
+        );
         if self
             .install_request_tx
             .send(InstallRequest::Install {
@@ -546,6 +554,7 @@ impl HestiaApp {
                 disabled_target_root,
                 gb_profile,
                 expected_manifest: self.thalia_bundle_manifests.remove(&job_id),
+                archive_to_fingerprint,
             })
             .is_err()
         {

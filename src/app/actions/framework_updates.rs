@@ -282,6 +282,7 @@ impl HestiaApp {
             return;
         }
         let peer_items = self.build_update_check_peer_context();
+        let untracked_mod_folders = untracked_mod_folders(&items, &self.state.mods);
         self.update_check_active_items = items.clone();
         self.frameworks.active_check_scope = framework_scope;
         if self
@@ -292,6 +293,7 @@ impl HestiaApp {
                 peer_items,
                 framework_watches,
                 fetch_watch_only_pages,
+                untracked_mod_folders,
             })
             .is_ok()
         {

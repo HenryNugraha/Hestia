@@ -694,6 +694,7 @@ struct PendingInstallFinalize {
     preserve_existing_state: bool,
     preserved_states: Vec<(PathBuf, ModStatus)>,
     target_category_id: Option<String>,
+    imported_archive_md5: Option<String>,
 }
 
 #[derive(Clone)]
@@ -933,6 +934,13 @@ struct UpdateCheckRequest {
     peer_items: Vec<UpdateCheckItem>,
     framework_watches: Vec<FrameworkWatch>,
     fetch_watch_only_pages: bool,
+    untracked_mod_folders: HashMap<String, UntrackedModFolder>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UntrackedModFolder {
+    root: PathBuf,
+    imported_archive: Option<ImportedArchive>,
 }
 
 struct UpdateCheckOutcome {
@@ -949,6 +957,7 @@ struct UpdateCheckOutcome {
     profile: Option<Box<gamebanana::ProfileResponse>>,
     profile_cached_at: Option<DateTime<Utc>>,
     peer_fingerprint: u64,
+    identified_file_set: Option<FileSetRecipe>,
 }
 
 struct UpdateCheckResult {
@@ -1391,6 +1400,7 @@ enum InstallRequest {
         disabled_target_root: Option<PathBuf>,
         gb_profile: Option<Box<gamebanana::ProfileResponse>>,
         expected_manifest: Option<Arc<importing::bundle::FolderManifest>>,
+        archive_to_fingerprint: Option<PathBuf>,
     },
     PrepareThaliaBundle {
         job_id: u64,
@@ -1436,6 +1446,7 @@ enum InstallEvent {
         installed_candidate_labels: Vec<(PathBuf, String)>,
         gb_profile: Option<Box<gamebanana::ProfileResponse>>,
         rel_paths: Vec<String>,
+        imported_archive_md5: Option<String>,
     },
     InstallFailed {
         job_id: u64,

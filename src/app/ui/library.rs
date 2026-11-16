@@ -11654,10 +11654,7 @@ impl HestiaApp {
                                         let mut mod_entry_id = None;
                                         if let Some(mod_entry) = self.selected_mod_mut() {
                                             let source = mod_entry.source.get_or_insert_with(ModSourceData::default);
-                                            source.gamebanana = Some(GameBananaLink {
-                                                mod_id: id,
-                                                url: gamebanana::browser_url_typed(id, is_tool),
-                                            });
+                                            link_source_to_page(source, id, is_tool);
                                             source.history.updated_at = Some(Utc::now());
 
                                             mod_entry_id = Some(mod_entry.id.clone());
