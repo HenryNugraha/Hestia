@@ -21,6 +21,22 @@ struct XxmiNamespaceContext {
     prefixes_by_root: Vec<(PathBuf, Vec<String>)>,
 }
 
+fn xxmi_persist_scan_step(tx: &mut xxmi_persist::PersistTx, mod_entry: &ModEntry) {
+    let checkpoint = tx.checkpoint();
+    let result = if xxmi_persist::read_stash(&mod_entry.root_path).is_some() {
+        tx.reroute(mod_entry)
+    } else {
+        tx.baseline(mod_entry)
+    };
+    if let Err(err) = result {
+        tx.rollback(checkpoint);
+        tx.warn(format!(
+            "settings scan pass failed for {}: {err:#}",
+            mod_entry.folder_name
+        ));
+    }
+}
+
 fn importer_root_poll_due(now: f64, next_poll_at: f64, identity_changed: bool) -> bool {
     identity_changed || now >= next_poll_at
 }
@@ -1208,12 +1224,13 @@ impl HestiaApp {
         trigger: ReloadHotkeyTrigger,
     ) {
         let games = self.state.games.clone();
+        let live_mod_ids = mod_ids_live_in_game(&self.state.mods, mod_ids);
         let mut per_game = HashMap::new();
         for game_id in self
             .state
             .mods
             .iter()
-            .filter(|m| mod_ids.contains(&m.id) && m.status == ModStatus::Active)
+            .filter(|m| live_mod_ids.contains(&m.id))
             .filter_map(|mod_entry| {
                 games
                     .iter()
@@ -1270,19 +1287,7 @@ impl HestiaApp {
             return;
         };
         for mod_entry in self.state.mods.iter().filter(|m| m.game_id == game_id) {
-            let checkpoint = tx.checkpoint();
-            let result = if xxmi_persist::read_stash(&mod_entry.root_path).is_some() {
-                tx.reroute(mod_entry)
-            } else {
-                tx.baseline(mod_entry)
-            };
-            if let Err(err) = result {
-                tx.rollback(checkpoint);
-                tx.warn(format!(
-                    "settings scan pass failed for {}: {err:#}",
-                    mod_entry.folder_name
-                ));
-            }
+            xxmi_persist_scan_step(&mut tx, mod_entry);
         }
         self.finish_xxmi_persist_tx(&game, Some(tx), None);
     }

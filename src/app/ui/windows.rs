@@ -983,6 +983,7 @@ impl HestiaApp {
                         && !self.browse_download_inflight.contains_key(&task.id)
                         && !self.install_queue.iter().any(|j| j.id == task.id)
                         && !self.install_inflight.contains_key(&task.id)
+                        && !self.task_waits_for_game(task.id)
                 });
 
                 let render_section_label = |ui: &mut Ui, label: &str| {
@@ -1101,11 +1102,14 @@ impl HestiaApp {
                     .tasks
                     .iter()
                     .filter(|task| {
-                        task.kind == TaskKind::Install
-                            && matches!(
-                                task.status,
-                                TaskStatus::Queued | TaskStatus::Installing | TaskStatus::Canceling
-                            )
+                        self.task_waits_for_game(task.id)
+                            || (task.kind == TaskKind::Install
+                                && matches!(
+                                    task.status,
+                                    TaskStatus::Queued
+                                        | TaskStatus::Installing
+                                        | TaskStatus::Canceling
+                                ))
                     })
                     .count();
                 let completed_count = self
@@ -1172,6 +1176,7 @@ impl HestiaApp {
                             TasksTab::Installs => self.sorted_tasks(|task| {
                                 self.install_queue.iter().any(|j| j.id == task.id)
                                     || self.install_inflight.contains_key(&task.id)
+                                    || self.task_waits_for_game(task.id)
                             }),
                             TasksTab::Completed => self.sorted_tasks(|task| {
                                 !self
@@ -1181,6 +1186,7 @@ impl HestiaApp {
                                     && !self.browse_download_inflight.contains_key(&task.id)
                                     && !self.install_queue.iter().any(|j| j.id == task.id)
                                     && !self.install_inflight.contains_key(&task.id)
+                                    && !self.task_waits_for_game(task.id)
                                     && task.status != TaskStatus::Failed
                             }),
                             TasksTab::Failed => {

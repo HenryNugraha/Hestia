@@ -404,7 +404,7 @@ impl HestiaApp {
         update_target_mod_id: Option<String>,
         install_state: ModInstallState,
         preserve_existing_state: bool,
-        post_install_rename_to: Option<String>,
+        folder_name_after_update: Option<String>,
     ) -> BrowseDownloadTaskPayload {
         self.browse_download_retry_payload_with_resolution(
             game_id,
@@ -416,7 +416,7 @@ impl HestiaApp {
             update_target_mod_id,
             install_state,
             preserve_existing_state,
-            post_install_rename_to,
+            folder_name_after_update,
             None,
         )
     }
@@ -432,7 +432,7 @@ impl HestiaApp {
         update_target_mod_id: Option<String>,
         install_state: ModInstallState,
         preserve_existing_state: bool,
-        post_install_rename_to: Option<String>,
+        folder_name_after_update: Option<String>,
         explicit_resolution: Option<ImportResolution>,
     ) -> BrowseDownloadTaskPayload {
         let selected_files = if selected_files.is_empty() {
@@ -454,7 +454,7 @@ impl HestiaApp {
             install_state,
             install_disabled: None,
             preserve_existing_state,
-            post_install_rename_to,
+            folder_name_after_update,
             profile_json: self
                 .browse_state
                 .details
@@ -518,7 +518,7 @@ impl HestiaApp {
             update_target_was_disabled,
             install_state: payload.effective_install_state(),
             preserve_existing_state: payload.preserve_existing_state,
-            post_install_rename_to: payload.post_install_rename_to.clone(),
+            folder_name_after_update: payload.folder_name_after_update.clone(),
             profile_cached_at: payload.profile_cached_at,
             is_tool: payload.is_tool,
             explicit_resolution: payload.explicit_resolution,
@@ -1613,7 +1613,7 @@ impl HestiaApp {
                 .collect(),
             update_folder_name: Some(target.folder_name.clone()),
             update_target_mod_id: Some(target.id.clone()),
-            post_install_rename_to: None,
+            folder_name_after_update: None,
             install_state: ModInstallState::Auto,
             preserve_existing_state: true,
             file_review: Some(FileReviewContext {
@@ -2484,7 +2484,7 @@ impl HestiaApp {
         update_target_mod_id: Option<String>,
         install_state: ModInstallState,
         preserve_existing_state: bool,
-        post_install_rename_to: Option<String>,
+        folder_name_after_update: Option<String>,
     ) {
         self.queue_browse_download_with_resolution(
             game_id,
@@ -2497,7 +2497,7 @@ impl HestiaApp {
             update_target_mod_id,
             install_state,
             preserve_existing_state,
-            post_install_rename_to,
+            folder_name_after_update,
             None,
         );
     }
@@ -2514,7 +2514,7 @@ impl HestiaApp {
         update_target_mod_id: Option<String>,
         install_state: ModInstallState,
         preserve_existing_state: bool,
-        post_install_rename_to: Option<String>,
+        folder_name_after_update: Option<String>,
         explicit_resolution: Option<ImportResolution>,
     ) {
         if !self.game_can_download_mods(&game_id) {
@@ -2541,7 +2541,7 @@ impl HestiaApp {
                 update_target_mod_id,
                 install_state,
                 preserve_existing_state,
-                post_install_rename_to,
+                folder_name_after_update,
                 Some(explicit_resolution),
             ),
             None => self.browse_download_retry_payload(
@@ -2554,7 +2554,7 @@ impl HestiaApp {
                 update_target_mod_id,
                 install_state,
                 preserve_existing_state,
-                post_install_rename_to,
+                folder_name_after_update,
             ),
         };
         if task_id == self.install_next_job_id {
@@ -2738,6 +2738,14 @@ impl HestiaApp {
                                 );
                                 continue;
                             };
+                            if self.hold_install_until_game_closes(
+                                task_id,
+                                &game_id,
+                                &title,
+                                &temp_archive,
+                            ) {
+                                continue;
+                            }
                             self.enqueue_install_source_for_existing_task(
                                 task_id,
                                 game_id,
@@ -2788,25 +2796,24 @@ impl HestiaApp {
         self.report_warn(message, Some(self.text().update_unavailable()));
     }
 
-    fn prepare_browse_update_folder_name(
-        &mut self,
-        target_id: Option<&str>,
-        current_name: Option<String>,
-        preferred_name: Option<&str>,
-    ) -> (Option<String>, Option<String>) {
-        let (Some(target_id), Some(preferred_name)) = (target_id, preferred_name) else {
-            return (current_name, None);
-        };
-        match self.rename_mod_folder(target_id, preferred_name) {
-            Ok(()) => {
-                self.save_state();
-                (Some(preferred_name.to_string()), None)
-            }
-            Err(_) => (current_name, Some(preferred_name.to_string())),
+    fn resolve_browse_install_after_detail(&mut self, pending: PendingBrowseInstall) {
+        if !self.installs_started_by_hestia.contains(&pending.task_id) {
+            self.resolve_browse_install(pending);
+            return;
         }
+        let downloads_before: HashSet<u64> =
+            self.pending_browse_install_meta.keys().copied().collect();
+        self.resolve_browse_install(pending);
+        let downloads_queued: Vec<u64> = self
+            .pending_browse_install_meta
+            .keys()
+            .copied()
+            .filter(|task_id| !downloads_before.contains(task_id))
+            .collect();
+        self.installs_started_by_hestia.extend(downloads_queued);
     }
 
-    fn resolve_browse_install_after_detail(&mut self, pending: PendingBrowseInstall) {
+    fn resolve_browse_install(&mut self, pending: PendingBrowseInstall) {
         if !self.game_can_install_mods(&pending.game_id) {
             self.update_task_status(pending.task_id, TaskStatus::Failed);
             self.report_warn(
@@ -2826,7 +2833,7 @@ impl HestiaApp {
                 .find(|m| &m.id == id)
                 .map(|m| m.folder_name.clone())
         });
-        let preferred_update_folder_name =
+        let folder_name_after_update =
             if let Some(target_id) = pending.update_target_id.as_deref() {
                 let preferred_name = self.preferred_browse_folder_name(
                     self.browse_mod_title_for_install(pending.mod_id, Some(target_id))
@@ -2945,25 +2952,13 @@ impl HestiaApp {
                     && update_files.is_empty()
                 {
                     if let Some(validated) = validated_thalia_file {
-                        let (update_folder_name, post_install_rename_to) =
-                            self.prepare_browse_update_folder_name(
-                                pending.update_target_id.as_deref(),
-                                update_folder_name.clone(),
-                                preferred_update_folder_name.as_deref(),
-                            );
-                        let merge_needs_stable_folder = post_install_rename_to.is_some()
-                            && validated.requires.iter().any(|(action, _)| {
-                                *action == thalia::UpdateMatchRequiredAction::Merge
-                            });
-                        if !Self::should_show_local_change_update_prefs(&existing_mod)
-                            && !merge_needs_stable_folder
-                        {
+                        if !Self::should_show_local_change_update_prefs(&existing_mod) {
                             self.queue_thalia_install(
                                 &pending,
                                 validated,
                                 detail.unsafe_content,
                                 update_folder_name,
-                                post_install_rename_to,
+                                folder_name_after_update,
                             );
                         } else {
                             self.remove_task(pending.task_id);
@@ -2984,7 +2979,7 @@ impl HestiaApp {
                                     .collect(),
                                 update_folder_name,
                                 update_target_mod_id: pending.update_target_id.clone(),
-                                post_install_rename_to,
+                                folder_name_after_update,
                                 install_state: pending.install_state,
                                 preserve_existing_state: pending.preserve_existing_state,
                                 file_review: None,
@@ -3007,12 +3002,6 @@ impl HestiaApp {
                     return;
                 }
                 if !update_files.is_empty() {
-                    let (update_folder_name, post_install_rename_to) =
-                        self.prepare_browse_update_folder_name(
-                            pending.update_target_id.as_deref(),
-                            update_folder_name.clone(),
-                            preferred_update_folder_name.as_deref(),
-                        );
                     if !Self::should_show_local_change_update_prefs(&existing_mod) {
                         for (i, file) in update_files.iter().cloned().enumerate() {
                             let tid = if i == 0 { Some(pending.task_id) } else { None };
@@ -3027,7 +3016,7 @@ impl HestiaApp {
                                 pending.update_target_id.clone(),
                                 pending.install_state,
                                 pending.preserve_existing_state,
-                                post_install_rename_to.clone(),
+                                folder_name_after_update.clone(),
                             );
                         }
                     } else {
@@ -3048,7 +3037,7 @@ impl HestiaApp {
                                 .collect(),
                             update_folder_name,
                             update_target_mod_id: pending.update_target_id.clone(),
-                            post_install_rename_to: post_install_rename_to.clone(),
+                            folder_name_after_update,
                             install_state: pending.install_state,
                             preserve_existing_state: pending.preserve_existing_state,
                             file_review: None,
@@ -3061,12 +3050,6 @@ impl HestiaApp {
                 {
                     let matches = browse_exact_source_matches(file_set, &selectable);
                     if !matches.is_empty() {
-                        let (update_folder_name, post_install_rename_to) =
-                            self.prepare_browse_update_folder_name(
-                                pending.update_target_id.as_deref(),
-                                update_folder_name.clone(),
-                                preferred_update_folder_name.as_deref(),
-                            );
                         if !Self::should_show_local_change_update_prefs(&existing_mod) {
                             let selected_set = matches.clone();
                             for (i, file) in matches.into_iter().enumerate() {
@@ -3082,7 +3065,7 @@ impl HestiaApp {
                                     pending.update_target_id.clone(),
                                     pending.install_state,
                                     pending.preserve_existing_state,
-                                    post_install_rename_to.clone(),
+                                    folder_name_after_update.clone(),
                                 );
                             }
                         } else {
@@ -3103,7 +3086,7 @@ impl HestiaApp {
                                     .collect(),
                                 update_folder_name,
                                 update_target_mod_id: pending.update_target_id.clone(),
-                                post_install_rename_to: post_install_rename_to.clone(),
+                                folder_name_after_update,
                                 install_state: pending.install_state,
                                 preserve_existing_state: pending.preserve_existing_state,
                                 file_review: None,
@@ -3118,12 +3101,6 @@ impl HestiaApp {
                 }
             }
         }
-        let (update_folder_name, post_install_rename_to) =
-            self.prepare_browse_update_folder_name(
-                pending.update_target_id.as_deref(),
-                update_folder_name,
-                preferred_update_folder_name.as_deref(),
-            );
         match selectable.len() {
             0 => {
                 self.update_task_status(pending.task_id, TaskStatus::Failed);
@@ -3145,7 +3122,7 @@ impl HestiaApp {
                     pending.update_target_id,
                     pending.install_state,
                     pending.preserve_existing_state,
-                    post_install_rename_to,
+                    folder_name_after_update,
                 );
             }
             _ => {
@@ -3167,7 +3144,7 @@ impl HestiaApp {
                         .collect(),
                     update_folder_name,
                     update_target_mod_id: pending.update_target_id,
-                    post_install_rename_to,
+                    folder_name_after_update,
                     install_state: pending.install_state,
                     preserve_existing_state: pending.preserve_existing_state,
                     file_review: None,
@@ -3244,7 +3221,7 @@ impl HestiaApp {
         validated: ValidatedThaliaInstall,
         unsafe_content: bool,
         update_folder_name: Option<String>,
-        post_install_rename_to: Option<String>,
+        folder_name_after_update: Option<String>,
     ) {
         let ValidatedThaliaInstall {
             action,
@@ -3271,7 +3248,7 @@ impl HestiaApp {
                 pending.update_target_id.clone(),
                 pending.install_state,
                 pending.preserve_existing_state,
-                post_install_rename_to,
+                folder_name_after_update,
                 main_resolution,
             );
             return;
@@ -3326,7 +3303,7 @@ impl HestiaApp {
                 pending.update_target_id.clone(),
                 pending.install_state,
                 pending.preserve_existing_state,
-                post_install_rename_to,
+                folder_name_after_update.clone(),
                 Some(main_resolution.unwrap_or(ImportResolution::Replace)),
             );
             members.push(pending.task_id);
@@ -3351,7 +3328,7 @@ impl HestiaApp {
                 pending.update_target_id.clone(),
                 pending.install_state,
                 pending.preserve_existing_state,
-                None,
+                folder_name_after_update.clone(),
                 Some(ImportResolution::Merge),
             );
             members.push(task_id);
@@ -3383,6 +3360,7 @@ impl HestiaApp {
             target,
             answer,
             downloaded: HashMap::new(),
+            waiting_for_game: false,
             preparing: false,
             prepared_root: None,
             target_changed: false,
@@ -3467,6 +3445,11 @@ impl HestiaApp {
             .downloaded
             .insert(task_id, (game_id.to_string(), title.to_string(), archive));
         if bundle.downloaded.len() < bundle.members.len() {
+            self.update_task_status(task_id, TaskStatus::Queued);
+            return true;
+        }
+        if self.thalia_bundle_waits_for_running_game(index) {
+            self.thalia_install_bundles[index].waiting_for_game = true;
             self.update_task_status(task_id, TaskStatus::Queued);
             return true;
         }
@@ -3617,7 +3600,7 @@ impl HestiaApp {
             meta.update_target_was_disabled = false;
             meta.install_state = install_state;
             meta.preserve_existing_state = false;
-            meta.post_install_rename_to = None;
+            meta.folder_name_after_update = None;
             meta.explicit_resolution = Some(ImportResolution::KeepBoth);
         }
     }
@@ -3859,14 +3842,14 @@ impl HestiaApp {
                 return;
             }
         }
-        let (update_folder_name, update_target_mod_id, install_state, preserve_existing_state, post_install_rename_to, explicit_resolution) =
+        let (update_folder_name, update_target_mod_id, install_state, preserve_existing_state, folder_name_after_update, explicit_resolution) =
             match review_action {
                 Some(FileReviewAction::Update) => (
                     prompt.update_folder_name.clone(),
                     prompt.update_target_mod_id.clone(),
                     prompt.install_state,
                     prompt.preserve_existing_state,
-                    prompt.post_install_rename_to.clone(),
+                    prompt.folder_name_after_update.clone(),
                     Some(ImportResolution::Replace),
                 ),
                 Some(FileReviewAction::InstallSeparate) => (
@@ -3882,7 +3865,7 @@ impl HestiaApp {
                     prompt.update_target_mod_id.clone(),
                     prompt.install_state,
                     prompt.preserve_existing_state,
-                    prompt.post_install_rename_to.clone(),
+                    prompt.folder_name_after_update.clone(),
                     Some(ImportResolution::Merge),
                 ),
                 None => (
@@ -3890,7 +3873,7 @@ impl HestiaApp {
                     prompt.update_target_mod_id.clone(),
                     prompt.install_state,
                     prompt.preserve_existing_state,
-                    prompt.post_install_rename_to.clone(),
+                    prompt.folder_name_after_update.clone(),
                     None,
                 ),
             };
@@ -3931,7 +3914,7 @@ impl HestiaApp {
                 update_target_mod_id.clone(),
                 install_state,
                 preserve_existing_state,
-                post_install_rename_to.clone(),
+                folder_name_after_update.clone(),
                 explicit_resolution,
             );
         }

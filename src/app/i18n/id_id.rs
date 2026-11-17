@@ -1045,4 +1045,6 @@ const ID_ID: [&str; TEXT_KEY_COUNT] = [
     "Pakai salinan itu", // FrameworkUseThatCopy
     "Tetap pakai punyaku", // FrameworkKeepMine
     "Ada salinan lain dari framework ini, dan Hestia tidak tahu apakah itu lebih baru dari punyamu. Klik untuk memutuskan.", // FrameworkUndecidedTooltip
+    "Menunggu game ditutup", // TasksWaitingForGameToClose
+    "Pasang sekarang", // TasksInstallNow
 ];

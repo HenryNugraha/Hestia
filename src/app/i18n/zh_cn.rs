@@ -1045,4 +1045,6 @@ const ZH_CN: [&str; TEXT_KEY_COUNT] = [
     "使用该副本", // FrameworkUseThatCopy
     "保留我的", // FrameworkKeepMine
     "发现了此框架的另一份副本，Hestia 无法判断它是否比你的更新。点击以决定。", // FrameworkUndecidedTooltip
+    "等待游戏关闭", // TasksWaitingForGameToClose
+    "立即安装", // TasksInstallNow
 ];

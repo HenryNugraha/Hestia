@@ -18,3 +18,4 @@ include!("game_overlay.rs");
 include!("overlay_install.rs");
 include!("frameworks.rs");
 include!("framework_updates.rs");
+include!("waiting_installs.rs");

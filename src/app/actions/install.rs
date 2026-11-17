@@ -77,6 +77,74 @@ fn find_existing_install_target<'a>(
     })
 }
 
+fn update_folder_name_at_install(
+    queued: &str,
+    current: &str,
+    wanted: Option<&str>,
+    target_is_framework: bool,
+    name_taken: impl Fn(&str) -> bool,
+) -> String {
+    let Some(wanted) = wanted else {
+        return current.to_string();
+    };
+    let keeps_current = current != queued
+        || target_is_framework
+        || wanted.to_lowercase() == current.to_lowercase()
+        || importing::validate_install_folder_name(wanted).is_err()
+        || name_taken(wanted);
+    if keeps_current {
+        current.to_string()
+    } else {
+        wanted.to_string()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UpdateFolderAtInstall {
+    queued: String,
+    current: String,
+    install: String,
+}
+
+impl UpdateFolderAtInstall {
+    fn names_the_target(&self, name: &str) -> bool {
+        name == self.queued || name == self.current
+    }
+
+    fn names_for_lookup(&self, names: &[String]) -> Vec<String> {
+        names
+            .iter()
+            .map(|name| {
+                if self.names_the_target(name) {
+                    self.current.clone()
+                } else {
+                    name.clone()
+                }
+            })
+            .collect()
+    }
+
+    fn names_for_install(&self, names: &[String]) -> Vec<String> {
+        names
+            .iter()
+            .map(|name| {
+                if self.names_the_target(name) {
+                    self.install.clone()
+                } else {
+                    name.clone()
+                }
+            })
+            .collect()
+    }
+
+    fn rename(&self) -> Option<importing::UpdateFolderRename> {
+        (self.install != self.current).then(|| importing::UpdateFolderRename {
+            from: self.current.clone(),
+            to: self.install.clone(),
+        })
+    }
+}
+
 fn install_targets_active_mod(
     mods: &[ModEntry],
     game_id: &str,
@@ -204,6 +272,13 @@ impl HestiaApp {
                         .install_inflight
                         .get(&job_id)
                         .and_then(|job| job.category_id.clone());
+                    self.follow_update_folder_rename(
+                        job_id,
+                        pending_meta
+                            .as_ref()
+                            .and_then(|meta| meta.update_target_mod_id.as_deref()),
+                        &installed_paths,
+                    );
                     self.apply_pending_update_source_metadata_before_refresh(
                         pending_meta.as_ref(),
                         gb_profile.as_deref(),
@@ -252,6 +327,7 @@ impl HestiaApp {
                     preferred_name,
                     error,
                 } => {
+                    self.follow_update_folder_rename_after_unfinished_install(job_id);
                     self.mod_image_sync_inflight.remove(&job_id);
                     self.pending_browse_install_meta.remove(&job_id);
                     if let Some(current) = self.install_inflight.remove(&job_id) {
@@ -298,6 +374,7 @@ impl HestiaApp {
                     self.thalia_bundle_prepare_failed(job_id, failure);
                 }
                 InstallEvent::InstallCanceled { job_id } => {
+                    self.follow_update_folder_rename_after_unfinished_install(job_id);
                     self.pending_browse_install_meta.remove(&job_id);
                     if self.install_batch_active {
                         self.install_batch_stats.skipped += 1;
@@ -384,17 +461,11 @@ impl HestiaApp {
             .pending_browse_install_meta
             .get(&job_id)
             .map(|meta| (meta.mod_id, meta.is_tool));
-        let explicit_target_folder_name = self
-            .pending_browse_install_meta
-            .get(&job_id)
-            .and_then(|meta| meta.update_folder_name.as_deref());
         let explicit_target_valid = update_target_mod_id.as_deref().is_some_and(|target_id| {
             self.state.mods.iter().any(|mod_entry| {
                 mod_entry.id == target_id
                     && mod_entry.game_id == job.game_id
                     && (mod_entry.status == ModStatus::Archived || mod_entry.root_path.exists())
-                    && explicit_target_folder_name
-                        .is_none_or(|folder_name| mod_entry.folder_name == folder_name)
                     && explicit_source.is_some_and(|(mod_id, is_tool)| {
                         mod_entry
                             .source
@@ -432,11 +503,29 @@ impl HestiaApp {
             self.update_task_status(job_id, TaskStatus::Failed);
             return;
         }
+        let update_folder = self.update_folder_at_install(
+            job_id,
+            &job.game_id,
+            &target_root,
+            disabled_target_root.as_deref(),
+        );
+        let lookup_names = update_folder.as_ref().map_or_else(
+            || preferred_names.clone(),
+            |update_folder| update_folder.names_for_lookup(&preferred_names),
+        );
+        let install_names = update_folder.as_ref().map_or_else(
+            || preferred_names.clone(),
+            |update_folder| update_folder.names_for_install(&preferred_names),
+        );
+        let update_folder_rename = update_folder
+            .as_ref()
+            .filter(|_| matches!(choice, ConflictChoice::Replace | ConflictChoice::Merge))
+            .and_then(UpdateFolderAtInstall::rename);
         if self.install_commit_touches_locked_active_mod(
             job_id,
             choice,
             &target_root,
-            &preferred_names,
+            &lookup_names,
             disabled_target_root.as_deref(),
             update_target_mod_id.as_deref(),
         ) {
@@ -446,36 +535,42 @@ impl HestiaApp {
         let preserved_states = if job.preserve_existing_state
             && matches!(choice, ConflictChoice::Replace | ConflictChoice::Merge)
         {
-            preferred_names
+            lookup_names
                 .iter()
-                .map(|preferred_name| {
-                    let target_path = target_root.join(preferred_name);
+                .zip(&install_names)
+                .filter_map(|(lookup_name, install_name)| {
+                    let target_path = target_root.join(lookup_name);
                     let disabled_target_path = disabled_target_root
                         .as_ref()
-                        .map(|root| root.join(preferred_name));
-                    find_existing_install_target(
+                        .map(|root| root.join(lookup_name));
+                    let status = find_existing_install_target(
                         &self.state.mods,
                         &job.game_id,
                         update_target_mod_id.as_deref(),
                         &target_path,
                         disabled_target_path.as_deref(),
+                    )?
+                    .status
+                    .clone();
+                    let landing_names = std::iter::once(install_name)
+                        .chain((lookup_name != install_name).then_some(lookup_name));
+                    Some(
+                        landing_names
+                            .flat_map(|name| {
+                                std::iter::once(target_root.join(name)).chain(
+                                    disabled_target_root.as_ref().map(|root| root.join(name)),
+                                )
+                            })
+                            .map(|path| (path, status.clone()))
+                            .collect::<Vec<_>>(),
                     )
-                    .map(|mod_entry| {
-                        let status = mod_entry.status.clone();
-                        let mut paths = vec![(target_path.clone(), status.clone())];
-                        if let Some(disabled_target_path) = disabled_target_path.as_ref() {
-                            paths.push((disabled_target_path.clone(), status));
-                        }
-                        paths
-                    })
                 })
-                .flatten()
                 .flatten()
                 .collect::<Vec<_>>()
         } else {
             Vec::new()
         };
-        let candidate_install_states = preferred_names
+        let candidate_install_states = install_names
             .iter()
             .take(candidate_indices.len())
             .map(|preferred_name| {
@@ -513,7 +608,7 @@ impl HestiaApp {
                 &target_root,
                 disabled_target_root.as_deref(),
                 update_target_mod_id.as_deref(),
-                &preferred_names,
+                &lookup_names,
                 game_backend,
             ) {
                 let _ = self.install_request_tx.send(InstallRequest::Drop { job_id });
@@ -535,6 +630,15 @@ impl HestiaApp {
                 return;
             }
         }
+        if game_backend == GameBackend::Xxmi
+            && update_folder_rename.is_some()
+            && let Some(target_id) = update_target_mod_id.as_deref()
+        {
+            self.anchor_xxmi_settings_before_update_rename(&job.game_id, target_id);
+        }
+        if let Some(current) = self.install_inflight.get_mut(&job_id) {
+            current.update_folder_rename = update_folder_rename.clone();
+        }
         let archive_to_fingerprint = imported_archive_to_fingerprint(
             &job.source,
             choice,
@@ -547,7 +651,7 @@ impl HestiaApp {
                 job_id,
                 candidate_indices,
                 candidate_install_states,
-                preferred_names: preferred_names.clone(),
+                preferred_names: install_names.clone(),
                 choice,
                 target_root,
                 game_backend,
@@ -555,10 +659,11 @@ impl HestiaApp {
                 gb_profile,
                 expected_manifest: self.thalia_bundle_manifests.remove(&job_id),
                 archive_to_fingerprint,
+                update_folder_rename,
             })
             .is_err()
         {
-            let first_name = preferred_names.get(0).cloned().unwrap_or_else(|| "mod".to_string());
+            let first_name = install_names.first().cloned().unwrap_or_else(|| "mod".to_string());
             if self.install_batch_active {
                 self.install_batch_stats.failed += 1;
             }
@@ -778,6 +883,118 @@ impl HestiaApp {
         )
     }
 
+    fn update_folder_at_install(
+        &self,
+        job_id: u64,
+        game_id: &str,
+        target_root: &Path,
+        disabled_target_root: Option<&Path>,
+    ) -> Option<UpdateFolderAtInstall> {
+        let meta = self.pending_browse_install_meta.get(&job_id)?;
+        let target_id = meta.update_target_mod_id.as_deref()?;
+        let queued = meta.update_folder_name.clone()?;
+        let target = self
+            .state
+            .mods
+            .iter()
+            .find(|mod_entry| mod_entry.id == target_id && mod_entry.game_id == game_id)?;
+        let current = target.root_path.file_name()?.to_string_lossy().into_owned();
+        let folder_can_move = target.status != ModStatus::Archived && target.root_path.is_dir();
+        let install = update_folder_name_at_install(
+            &queued,
+            &current,
+            meta.folder_name_after_update
+                .as_deref()
+                .filter(|_| folder_can_move),
+            mod_framework_record(target).is_some(),
+            |name| {
+                target_root.join(name).exists()
+                    || disabled_target_root.is_some_and(|root| root.join(name).exists())
+            },
+        );
+        Some(UpdateFolderAtInstall {
+            queued,
+            current,
+            install,
+        })
+    }
+
+    fn follow_update_folder_rename(
+        &mut self,
+        job_id: u64,
+        update_target_mod_id: Option<&str>,
+        installed_paths: &[PathBuf],
+    ) -> bool {
+        let Some(job) = self.install_inflight.get(&job_id) else {
+            return false;
+        };
+        let (Some(rename), Some(target_id)) = (job.update_folder_rename.clone(), update_target_mod_id)
+        else {
+            return false;
+        };
+        let game_id = job.game_id.clone();
+        let Some(target) = self
+            .state
+            .mods
+            .iter_mut()
+            .find(|mod_entry| mod_entry.id == target_id && mod_entry.game_id == game_id)
+        else {
+            return false;
+        };
+        let renamed_name = std::ffi::OsStr::new(rename.to.as_str());
+        let Some(renamed_path) = installed_paths
+            .iter()
+            .find(|path| path.file_name() == Some(renamed_name))
+            .cloned()
+            .or_else(|| {
+                let moved = target.root_path.with_file_name(renamed_name);
+                (!target.root_path.exists() && moved.is_dir()).then_some(moved)
+            })
+        else {
+            return false;
+        };
+        target.root_path = renamed_path;
+        target.folder_name = rename.to;
+        true
+    }
+
+    fn follow_update_folder_rename_after_unfinished_install(&mut self, job_id: u64) {
+        let update_target_mod_id = self
+            .pending_browse_install_meta
+            .get(&job_id)
+            .and_then(|meta| meta.update_target_mod_id.clone());
+        if !self.follow_update_folder_rename(job_id, update_target_mod_id.as_deref(), &[]) {
+            return;
+        }
+        if let Some(game_id) = self.install_inflight.get(&job_id).map(|job| job.game_id.clone()) {
+            self.queue_game_refresh(game_id);
+        }
+    }
+
+    fn anchor_xxmi_settings_before_update_rename(&mut self, game_id: &str, mod_id: &str) {
+        let Some(game) = self
+            .state
+            .games
+            .iter()
+            .find(|game| game.definition.id == game_id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(mut tx) = self.begin_xxmi_persist_tx(&game) else {
+            return;
+        };
+        if let Some(mod_entry) = self
+            .state
+            .mods
+            .iter()
+            .find(|mod_entry| mod_entry.id == mod_id && mod_entry.game_id == game_id)
+        {
+            xxmi_persist_scan_step(&mut tx, mod_entry);
+        }
+        self.finish_xxmi_persist_tx(&game, Some(tx), None);
+    }
+
     fn cancel_install_job_as_locked(&mut self, job_id: u64) {
         let _ = self.install_request_tx.send(InstallRequest::Drop { job_id });
         self.pending_imports.retain(|pending| pending.job_id != job_id);
@@ -878,6 +1095,7 @@ impl HestiaApp {
                 preserve_existing_state,
                 preserved_states: Vec::new(),
                 category_id: target_category_id.clone(),
+                update_folder_rename: None,
             };
             self.install_next_job_id = self.install_next_job_id.wrapping_add(1);
             self.install_queue.push_back(job.clone());
@@ -926,6 +1144,7 @@ impl HestiaApp {
             preserve_existing_state,
             preserved_states: Vec::new(),
             category_id: None,
+            update_folder_rename: None,
         };
         self.install_queue.push_back(job.clone());
         self.add_install_task(&job);
@@ -936,8 +1155,7 @@ impl HestiaApp {
             return;
         }
         let max_parallel = self.max_parallel_installs();
-        let initial_queue_len = self.install_queue.len();
-        let mut blocked_review_jobs = 0;
+        let mut held_jobs = Vec::new();
         while self
             .install_inflight
             .len()
@@ -949,15 +1167,12 @@ impl HestiaApp {
                 self.install_queue.push_front(job);
                 break;
             }
-            if self.explicit_review_group_is_inflight(&job) {
-                self.install_queue.push_back(job);
-                blocked_review_jobs += 1;
-                if blocked_review_jobs >= initial_queue_len {
-                    break;
-                }
+            if self.explicit_review_group_is_inflight(&job)
+                || self.earlier_update_of_same_mod_unfinished(&job)
+            {
+                held_jobs.push(job);
                 continue;
             }
-            blocked_review_jobs = 0;
             let path_label = Self::import_source_path(&job.source).display().to_string();
             self.install_inflight.insert(job.id, job.clone());
             self.update_task_status(job.id, TaskStatus::Installing);
@@ -975,6 +1190,9 @@ impl HestiaApp {
                     }
                 }
             }
+        }
+        for job in held_jobs.into_iter().rev() {
+            self.install_queue.push_front(job);
         }
 
         if self.install_queue.is_empty() && self.install_inflight.is_empty() {
@@ -1000,6 +1218,36 @@ impl HestiaApp {
                         && other.is_tool == meta.is_tool
                 })
         })
+    }
+
+    fn job_updates_same_mod(&self, job_id: u64, other_meta: &PendingBrowseInstallMeta) -> bool {
+        self.pending_browse_install_meta
+            .get(&job_id)
+            .is_some_and(|meta| {
+                meta.update_target_mod_id.is_some()
+                    && meta.game_id == other_meta.game_id
+                    && meta.update_target_mod_id == other_meta.update_target_mod_id
+            })
+    }
+
+    fn earlier_update_of_same_mod_unfinished(&self, job: &InstallJob) -> bool {
+        let installing = self.install_inflight.keys().any(|other| {
+            *other != job.id
+                && self
+                    .pending_browse_install_meta
+                    .get(other)
+                    .is_some_and(|other_meta| self.job_updates_same_mod(job.id, other_meta))
+        });
+        let refresh_still_coming =
+            self.refresh_inflight || self.refresh_pending_selected_game.is_some();
+        let finalizing = refresh_still_coming
+            && self.pending_install_finalize.values().any(|pending| {
+                pending
+                    .pending_meta
+                    .as_ref()
+                    .is_some_and(|other_meta| self.job_updates_same_mod(job.id, other_meta))
+            });
+        installing || finalizing
     }
 
     fn max_parallel_installs(&self) -> usize {
@@ -1469,5 +1717,104 @@ mod install_candidate_state_tests {
             false,
             &["Outfit A".to_string()],
         ));
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn update_takes_the_new_name_when_the_folder_kept_its_queued_name() {
+        assert_eq!(
+            update_folder_name_at_install("Old", "Old", Some("New"), false, |_| false),
+            "New"
+        );
+    }
+
+    #[test]
+    fn update_keeps_a_name_given_by_hand_after_it_was_queued() {
+        assert_eq!(
+            update_folder_name_at_install("Old", "Mine", Some("New"), false, |_| false),
+            "Mine"
+        );
+    }
+
+    #[test]
+    fn update_keeps_the_current_name_when_the_new_name_is_taken() {
+        assert_eq!(
+            update_folder_name_at_install("Old", "Old", Some("New"), false, |name| name == "New"),
+            "Old"
+        );
+    }
+
+    #[test]
+    fn update_keeps_the_current_name_when_only_letter_case_differs() {
+        assert_eq!(
+            update_folder_name_at_install("old name", "old name", Some("Old Name"), false, |_| false),
+            "old name"
+        );
+    }
+
+    #[test]
+    fn update_keeps_the_current_name_when_the_new_name_is_not_a_valid_folder() {
+        assert_eq!(
+            update_folder_name_at_install("Old", "Old", Some("New: Part 2"), false, |_| false),
+            "Old"
+        );
+    }
+
+    #[test]
+    fn update_never_renames_a_framework_folder() {
+        assert_eq!(
+            update_folder_name_at_install("Old", "Old", Some("New"), true, |_| false),
+            "Old"
+        );
+    }
+
+    #[test]
+    fn update_without_a_new_name_keeps_the_current_name() {
+        assert_eq!(
+            update_folder_name_at_install("Old", "Old", None, false, |_| false),
+            "Old"
+        );
+    }
+
+    #[test]
+    fn update_folder_names_change_only_the_updated_mod() {
+        let renaming = UpdateFolderAtInstall {
+            queued: "Old".to_string(),
+            current: "Old".to_string(),
+            install: "New".to_string(),
+        };
+        assert_eq!(
+            renaming.names_for_lookup(&names(&["Old", "Other"])),
+            names(&["Old", "Other"])
+        );
+        assert_eq!(
+            renaming.names_for_install(&names(&["Old", "Other"])),
+            names(&["New", "Other"])
+        );
+        assert_eq!(
+            renaming.rename(),
+            Some(importing::UpdateFolderRename {
+                from: "Old".to_string(),
+                to: "New".to_string(),
+            })
+        );
+
+        let renamed_by_hand = UpdateFolderAtInstall {
+            queued: "Old".to_string(),
+            current: "Mine".to_string(),
+            install: "Mine".to_string(),
+        };
+        assert_eq!(
+            renamed_by_hand.names_for_lookup(&names(&["Old", "Other"])),
+            names(&["Mine", "Other"])
+        );
+        assert_eq!(
+            renamed_by_hand.names_for_install(&names(&["Old", "Other"])),
+            names(&["Mine", "Other"])
+        );
+        assert_eq!(renamed_by_hand.rename(), None);
     }
 }

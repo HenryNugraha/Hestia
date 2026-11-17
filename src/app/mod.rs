@@ -39,7 +39,8 @@ use crate::{
         AcceptedLocalChanges, AfterInstallBehavior, AppFontStyle, AppLanguage, AppState,
         BrowseDownloadTaskFile, BrowseDownloadTaskPayload, BrowseSort, CacheSizeTier,
         ConflictChoice, CustomProxyConfig, DeleteBehavior, FileSetRecipe, FloatingWindowLayouts,
-        FloatingWindowRect, FrameworkCopy, FrameworkCopyState, FrameworkOrigin, FrameworkRecord,
+        FloatingWindowRect, FolderStateAfterDrop, FrameworkCopy, FrameworkCopyState,
+        FrameworkOrigin, FrameworkRecord,
         GameBackend, GameBananaFileMeta, GameBananaLink, GameBananaSnapshot,
         GameInstall, GpuChoice, IgnoredUpdateSignature, ImportInspection, ImportResolution,
         ImportSource, ImportedArchive, InterfaceSize, LaunchBehavior, LibraryCategoryDisplayMode, LibraryGroupMode,
@@ -163,6 +164,8 @@ impl eframe::App for HestiaApp {
             self.handle_shortcuts(ctx);
         }
         self.advance_frameworks();
+        self.poll_hourly_update_check(ctx);
+        self.release_installs_waiting_for_game(ctx);
 
         if self.check_pending_process_work() {
             profiling::scope!("logic::queues");

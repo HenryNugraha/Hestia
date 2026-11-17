@@ -1045,4 +1045,6 @@ const EN_US: [&str; TEXT_KEY_COUNT] = [
     "Use that copy", // FrameworkUseThatCopy
     "Keep mine", // FrameworkKeepMine
     "Another copy of this framework was found, and Hestia can’t tell whether it is newer than yours. Click to decide.", // FrameworkUndecidedTooltip
+    "Waiting for the game to close", // TasksWaitingForGameToClose
+    "Install now", // TasksInstallNow
 ];

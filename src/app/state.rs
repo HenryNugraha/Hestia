@@ -550,6 +550,9 @@ pub struct HestiaApp {
     thalia_separate_install_jobs: HashSet<u64>,
     thalia_canceled_bundle_tasks: HashSet<u64>,
     thalia_bundle_manifests: HashMap<u64, Arc<importing::bundle::FolderManifest>>,
+    installs_started_by_hestia: HashSet<u64>,
+    installs_waiting_for_game: std::collections::BTreeMap<u64, InstallWaitingForGame>,
+    hourly_update_check: HourlyUpdateCheck,
     frameworks: FrameworkRuntime,
     gif_rewritten_markdown_cache: HashMap<String, String>,
     markdown_dependency_signature_cache: HashMap<String, (String, Instant)>,
@@ -708,6 +711,7 @@ struct InstallJob {
     preserve_existing_state: bool,
     preserved_states: Vec<(PathBuf, ModStatus)>,
     category_id: Option<String>,
+    update_folder_rename: Option<importing::UpdateFolderRename>,
 }
 
 #[derive(Default)]
@@ -844,6 +848,7 @@ struct ThaliaInstallBundle {
     target: Option<(String, Option<u64>)>,
     answer: Option<(String, ThaliaRecommendation)>,
     downloaded: HashMap<u64, (String, String, PathBuf)>,
+    waiting_for_game: bool,
     preparing: bool,
     prepared_root: Option<PathBuf>,
     target_changed: bool,
@@ -890,7 +895,7 @@ struct PendingBrowseInstallMeta {
     update_target_was_disabled: bool,
     install_state: ModInstallState,
     preserve_existing_state: bool,
-    post_install_rename_to: Option<String>,
+    folder_name_after_update: Option<String>,
     profile_cached_at: Option<DateTime<Utc>>,
     is_tool: bool,
     explicit_resolution: Option<ImportResolution>,
@@ -935,6 +940,7 @@ struct UpdateCheckRequest {
     framework_watches: Vec<FrameworkWatch>,
     fetch_watch_only_pages: bool,
     untracked_mod_folders: HashMap<String, UntrackedModFolder>,
+    dropped_archives_to_compare: HashMap<String, ImportedArchive>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -958,6 +964,7 @@ struct UpdateCheckOutcome {
     profile_cached_at: Option<DateTime<Utc>>,
     peer_fingerprint: u64,
     identified_file_set: Option<FileSetRecipe>,
+    compared_dropped_archive: Option<ImportedArchive>,
 }
 
 struct UpdateCheckResult {
@@ -974,7 +981,7 @@ struct BrowseFilePrompt {
     files: Vec<BrowseSelectableFile>,
     update_folder_name: Option<String>,
     update_target_mod_id: Option<String>,
-    post_install_rename_to: Option<String>,
+    folder_name_after_update: Option<String>,
     install_state: ModInstallState,
     preserve_existing_state: bool,
     file_review: Option<FileReviewContext>,
@@ -1403,6 +1410,7 @@ enum InstallRequest {
         gb_profile: Option<Box<gamebanana::ProfileResponse>>,
         expected_manifest: Option<Arc<importing::bundle::FolderManifest>>,
         archive_to_fingerprint: Option<PathBuf>,
+        update_folder_rename: Option<importing::UpdateFolderRename>,
     },
     PrepareThaliaBundle {
         job_id: u64,

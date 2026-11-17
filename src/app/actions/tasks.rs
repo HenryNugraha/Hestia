@@ -653,6 +653,10 @@ impl HestiaApp {
                     INDETERMINATE_BAR_TRACK,
                 );
 
+                let waits_for_game =
+                    task.status == TaskStatus::Queued && self.task_waits_for_game(task.id);
+                let offers_install_now =
+                    waits_for_game && self.waiting_task_can_install_now(task);
                 let text_left;
                 let mut text_right = String::new();
                 let mut ratio = 0.0;
@@ -692,6 +696,9 @@ impl HestiaApp {
                     }
                 } else {
                     text_left = match task.status {
+                        TaskStatus::Queued if waits_for_game => {
+                            text.task_waiting_for_game_to_close().to_string()
+                        }
                         TaskStatus::Queued => text.task_queued_progress().to_string(),
                         TaskStatus::Installing => text.task_installing_mod_files().to_string(),
                         TaskStatus::Canceling => text.task_canceling_task().to_string(),
@@ -702,9 +709,7 @@ impl HestiaApp {
                     }
                 }
 
-                if is_indeterminate {
-                    paint_indeterminate_bar(ui, rect);
-                } else {
+                if !is_indeterminate {
                     let filled_rect = egui::Rect::from_min_size(
                         rect.min,
                         Vec2::new(rect.width() * ratio.clamp(0.0, 1.0), rect.height()),
@@ -715,6 +720,8 @@ impl HestiaApp {
                         Color32::from_rgb(60, 140, 200),
                     );
                     request_animation_repaint(ui.ctx());
+                } else if !waits_for_game {
+                    paint_indeterminate_bar(ui, rect);
                 }
 
                 let text_color = Color32::WHITE;
@@ -725,13 +732,39 @@ impl HestiaApp {
                     egui::FontId::proportional(11.5),
                     text_color,
                 );
-                ui.painter().text(
-                    rect.max + Vec2::new(-6.0, -9.0),
-                    egui::Align2::RIGHT_CENTER,
-                    text_right,
-                    egui::FontId::proportional(11.5),
-                    text_color,
-                );
+                if offers_install_now {
+                    let galley = ui.painter().layout_no_wrap(
+                        text.task_install_now().to_string(),
+                        egui::FontId::proportional(11.5),
+                        text_color,
+                    );
+                    let link_rect = egui::Align2::RIGHT_CENTER
+                        .anchor_size(rect.max + Vec2::new(-6.0, -9.0), galley.size());
+                    let response = ui
+                        .interact(
+                            link_rect.expand(3.0),
+                            ui.id().with("install_now"),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    ui.painter().galley(link_rect.min, galley, text_color);
+                    ui.painter().hline(
+                        link_rect.x_range(),
+                        link_rect.bottom(),
+                        egui::Stroke::new(1.0, text_color),
+                    );
+                    if response.clicked() {
+                        self.install_waiting_task_now(task.id);
+                    }
+                } else {
+                    ui.painter().text(
+                        rect.max + Vec2::new(-6.0, -9.0),
+                        egui::Align2::RIGHT_CENTER,
+                        text_right,
+                        egui::FontId::proportional(11.5),
+                        text_color,
+                    );
+                }
             }
         });
     }
@@ -741,6 +774,9 @@ impl HestiaApp {
             return;
         }
         if self.cancel_waiting_thalia_bundle_member(job_id) {
+            return;
+        }
+        if self.cancel_install_waiting_for_game(job_id) {
             return;
         }
 
@@ -812,6 +848,7 @@ impl HestiaApp {
     }
 
     fn retry_task(&mut self, job_id: u64) {
+        self.installs_started_by_hestia.remove(&job_id);
         if self.retry_browse_download_task(job_id) {
             return;
         }

@@ -37,6 +37,12 @@ pub struct PreparedImport {
     pub source_is_archive: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateFolderRename {
+    pub from: String,
+    pub to: String,
+}
+
 const ZIP_COPY_BUFFER_BYTES: usize = 256 * 1024;
 const ZIP_EXTRACT_WORKERS: usize = 4;
 const UNPACK_RATIO_LIMIT: u64 = 100;
@@ -1814,6 +1820,7 @@ pub fn install_candidate_with_state_cancelable(
     install_candidate_with_state_verified_cancelable(
         candidate_path,
         preferred_name,
+        None,
         target_root,
         disabled_target_root,
         choice,
@@ -1829,6 +1836,7 @@ pub fn install_candidate_with_state_cancelable(
 pub fn install_candidate_with_state_verified_cancelable(
     candidate_path: &Path,
     preferred_name: &str,
+    replaced_folder_name: Option<&str>,
     target_root: &Path,
     disabled_target_root: Option<&Path>,
     choice: ConflictChoice,
@@ -1839,6 +1847,9 @@ pub fn install_candidate_with_state_verified_cancelable(
     cancel: &CancelFlag,
 ) -> Result<Option<PathBuf>> {
     validate_install_folder_name(preferred_name)?;
+    if let Some(replaced_folder_name) = replaced_folder_name {
+        validate_install_folder_name(replaced_folder_name)?;
+    }
     if !matches!(status, ModStatus::Active | ModStatus::Disabled) {
         bail!("install candidates must be active or disabled");
     }
@@ -1855,7 +1866,6 @@ pub fn install_candidate_with_state_verified_cancelable(
     if let Some(root) = disabled_target_root {
         fs::create_dir_all(root)?;
     }
-    let destination = destination_root.join(preferred_name);
     let alternate_root = match backend {
         GameBackend::UnrealEngine => {
             if destination_root == target_root {
@@ -1866,7 +1876,6 @@ pub fn install_candidate_with_state_verified_cancelable(
         }
         GameBackend::Xxmi => None,
     };
-    let alternate = alternate_root.map(|root| root.join(preferred_name));
 
     let stage_parent = if backend == GameBackend::UnrealEngine {
         disabled_target_root
@@ -1887,9 +1896,31 @@ pub fn install_candidate_with_state_verified_cancelable(
         bundle::verify_folder_manifest(&staged_candidate, expected, cancel)?;
     }
 
+    let install_roots = || std::iter::once(destination_root).chain(alternate_root);
+    let renaming_from = replaced_folder_name
+        .filter(|_| matches!(choice, ConflictChoice::Replace | ConflictChoice::Merge))
+        .filter(|replaced| replaced.to_lowercase() != preferred_name.to_lowercase());
+    let folder_name = match renaming_from {
+        Some(replaced) if install_roots().any(|root| root.join(preferred_name).exists()) => {
+            replaced
+        }
+        _ => preferred_name,
+    };
+    let renamed_from = renaming_from
+        .filter(|_| folder_name == preferred_name)
+        .and_then(|replaced| {
+            install_roots()
+                .map(|root| root.join(replaced))
+                .find(|path| path.is_dir())
+        });
+    let destination = destination_root.join(folder_name);
+    let alternate = alternate_root.map(|root| root.join(folder_name));
     let existing_destination = destination.is_dir().then_some(destination.as_path());
     let existing_alternate = alternate.as_deref().filter(|path| path.is_dir());
-    let existing = existing_destination.or(existing_alternate);
+    let existing = renamed_from
+        .as_deref()
+        .or(existing_destination)
+        .or(existing_alternate);
 
     let actual_destination = match choice {
         ConflictChoice::Replace => {
@@ -1910,52 +1941,12 @@ pub fn install_candidate_with_state_verified_cancelable(
             destination
         }
         ConflictChoice::Merge => {
-            if let Some(existing) = existing_destination {
-                if backend == GameBackend::Xxmi {
-                    let staged_final = stage.path().join("final");
-                    copy_dir_cancelable(existing, &staged_final, false, cancel)?;
-                    normalize_existing_xxmi_stage(&staged_final, &status, cancel)?;
-                    merge_candidate_stage(
-                        &staged_candidate,
-                        &staged_final,
-                        backend,
-                        &status,
-                        cancel,
-                    )?;
-                    check_cancel(cancel)?;
-                    let stash = crate::integrations::xxmi_persist::read_stash_bytes(existing);
-                    let preserved_state = read_portable_state(existing);
-                    atomic_publish_staged_dir(
-                        &staged_final,
-                        &destination,
-                        Some(existing),
-                        stash,
-                        preserved_state,
-                    )?;
-                } else {
-                    let staged_final = stage.path().join("final");
-                    copy_dir_cancelable(existing, &staged_final, false, cancel)?;
-                    merge_candidate_stage(
-                        &staged_candidate,
-                        &staged_final,
-                        backend,
-                        &status,
-                        cancel,
-                    )?;
-                    check_cancel(cancel)?;
-                    let preserved_state = read_portable_state(existing);
-                    atomic_publish_staged_dir(
-                        &staged_final,
-                        &destination,
-                        Some(existing),
-                        None,
-                        preserved_state,
-                    )?;
-                }
-                destination
-            } else if let Some(existing) = existing_alternate {
-                let staged_final = stage.path().join("final");
+            let staged_final = stage.path().join("final");
+            if let Some(existing) = existing {
                 copy_dir_cancelable(existing, &staged_final, false, cancel)?;
+                if backend == GameBackend::Xxmi {
+                    normalize_existing_xxmi_stage(&staged_final, &status, cancel)?;
+                }
                 merge_candidate_stage(&staged_candidate, &staged_final, backend, &status, cancel)?;
                 check_cancel(cancel)?;
                 let stash = (backend == GameBackend::Xxmi)
@@ -1969,9 +1960,7 @@ pub fn install_candidate_with_state_verified_cancelable(
                     stash,
                     preserved_state,
                 )?;
-                destination
             } else {
-                let staged_final = stage.path().join("final");
                 prepare_candidate_stage(
                     &staged_candidate,
                     &staged_final,
@@ -1981,8 +1970,8 @@ pub fn install_candidate_with_state_verified_cancelable(
                 )?;
                 check_cancel(cancel)?;
                 fs::rename(&staged_final, &destination)?;
-                destination
             }
+            destination
         }
         ConflictChoice::KeepBoth => {
             let destination =
@@ -4206,6 +4195,145 @@ mod tests {
             fs::read_to_string(installed.join("new.ini")).unwrap(),
             "new"
         );
+    }
+
+    fn write_xxmi_mod_with_stash(root: &Path, id: &str) {
+        fs::create_dir_all(root.join(MOD_META_DIR)).unwrap();
+        fs::write(root.join("old.ini"), "old").unwrap();
+        fs::write(root.join(MOD_META_DIR).join("mod.cfg"), "stash").unwrap();
+        let state = crate::model::PortableModState {
+            id: id.to_string(),
+            metadata: Default::default(),
+            source: None,
+            unsafe_content: false,
+            unsafe_content_auto: None,
+            unsafe_content_preference: Default::default(),
+            created_at: None,
+            updated_at: None,
+        };
+        fs::write(
+            root.join(MOD_META_DIR).join(crate::model::MOD_META_FILE),
+            serde_json::to_vec(&state).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn new_version_source(temp: &Path) -> PathBuf {
+        let source = temp.join("source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("new.ini"), "new").unwrap();
+        source
+    }
+
+    fn install_update_renaming(
+        source: &Path,
+        wanted_name: &str,
+        replaced_name: &str,
+        target_root: &Path,
+        choice: ConflictChoice,
+    ) -> PathBuf {
+        let cancel = Arc::new(AtomicBool::new(false));
+        install_candidate_with_state_verified_cancelable(
+            source,
+            wanted_name,
+            Some(replaced_name),
+            target_root,
+            None,
+            choice,
+            false,
+            GameBackend::Xxmi,
+            ModStatus::Active,
+            None,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    fn assert_carried_mod_identity(installed: &Path, id: &str) {
+        assert_eq!(
+            fs::read_to_string(installed.join(MOD_META_DIR).join("mod.cfg")).unwrap(),
+            "stash"
+        );
+        assert_eq!(
+            crate::persistence::load_portable_mod_state(installed)
+                .unwrap()
+                .unwrap()
+                .id,
+            id
+        );
+    }
+
+    #[test]
+    fn update_replace_moves_the_mod_to_its_new_name_in_one_step() {
+        let temp = tempfile::tempdir().unwrap();
+        let target_root = temp.path().join("mods");
+        let old_folder = target_root.join("Old Name");
+        write_xxmi_mod_with_stash(&old_folder, "kept-id");
+        let source = new_version_source(temp.path());
+
+        let installed = install_update_renaming(
+            &source,
+            "New Name",
+            "Old Name",
+            &target_root,
+            ConflictChoice::Replace,
+        );
+
+        assert_eq!(installed, target_root.join("New Name"));
+        assert!(!old_folder.exists());
+        assert_eq!(fs::read_to_string(installed.join("new.ini")).unwrap(), "new");
+        assert!(!installed.join("old.ini").exists());
+        assert_carried_mod_identity(&installed, "kept-id");
+    }
+
+    #[test]
+    fn update_merge_into_a_new_name_keeps_the_old_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let target_root = temp.path().join("mods");
+        let old_folder = target_root.join("Old Name");
+        write_xxmi_mod_with_stash(&old_folder, "kept-id");
+        let source = new_version_source(temp.path());
+
+        let installed = install_update_renaming(
+            &source,
+            "New Name",
+            "Old Name",
+            &target_root,
+            ConflictChoice::Merge,
+        );
+
+        assert_eq!(installed, target_root.join("New Name"));
+        assert!(!old_folder.exists());
+        assert_eq!(fs::read_to_string(installed.join("new.ini")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(installed.join("old.ini")).unwrap(), "old");
+        assert_carried_mod_identity(&installed, "kept-id");
+    }
+
+    #[test]
+    fn update_stays_in_its_folder_when_the_new_name_is_taken() {
+        let temp = tempfile::tempdir().unwrap();
+        let target_root = temp.path().join("mods");
+        let old_folder = target_root.join("Old Name");
+        write_xxmi_mod_with_stash(&old_folder, "kept-id");
+        let other_mod = target_root.join("New Name");
+        fs::create_dir_all(&other_mod).unwrap();
+        fs::write(other_mod.join("other.ini"), "other").unwrap();
+        let source = new_version_source(temp.path());
+
+        let installed = install_update_renaming(
+            &source,
+            "New Name",
+            "Old Name",
+            &target_root,
+            ConflictChoice::Replace,
+        );
+
+        assert_eq!(installed, old_folder);
+        assert_eq!(fs::read_to_string(installed.join("new.ini")).unwrap(), "new");
+        assert_carried_mod_identity(&installed, "kept-id");
+        assert_eq!(fs::read_to_string(other_mod.join("other.ini")).unwrap(), "other");
+        assert!(!other_mod.join("new.ini").exists());
     }
 
     #[test]

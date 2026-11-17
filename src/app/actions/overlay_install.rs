@@ -723,6 +723,7 @@ impl HestiaApp {
                 Some(TaskRetryPayload::BrowseDownload(payload))
                     if payload.game_id == game_id
                         && payload.update_target_mod_id.is_none()
+                        && !self.installs_started_by_hestia.contains(&task.id)
                         && self
                             .window_task_part(task.id, Some(task.status))
                             .is_some_and(WindowPart::running) =>
@@ -957,7 +958,7 @@ mod window_download_tests {
             files: Vec::new(),
             update_folder_name: None,
             update_target_mod_id: update_target_mod_id.map(str::to_owned),
-            post_install_rename_to: None,
+            folder_name_after_update: None,
             install_state: ModInstallState::Auto,
             preserve_existing_state: false,
             file_review: None,

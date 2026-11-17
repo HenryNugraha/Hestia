@@ -1531,6 +1531,14 @@ pub struct ImportedArchive {
     pub md5: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidate_labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped_over_recorded_file: Option<FolderStateAfterDrop>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash)]
+pub struct FolderStateAfterDrop {
+    pub content_mtime: Option<DateTime<Utc>>,
+    pub ini_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash)]
@@ -2468,8 +2476,8 @@ pub struct BrowseDownloadTaskPayload {
     pub install_disabled: Option<bool>,
     #[serde(default)]
     pub preserve_existing_state: bool,
-    #[serde(default)]
-    pub post_install_rename_to: Option<String>,
+    #[serde(default, alias = "post_install_rename_to")]
+    pub folder_name_after_update: Option<String>,
     #[serde(default)]
     pub profile_json: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

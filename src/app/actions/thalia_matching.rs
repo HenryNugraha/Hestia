@@ -1554,7 +1554,7 @@ impl HestiaApp {
             self.state.static_prefs.auto_update_statuses,
         );
         for mod_id in ids {
-            self.queue_update_apply(&mod_id);
+            self.queue_update_apply_started_by(&mod_id, UpdateStarter::Hestia);
         }
     }
 
@@ -2478,6 +2478,7 @@ mod thalia_matching_tests {
             target: Some((target.id.clone(), Some(1))),
             answer: None,
             downloaded: HashMap::new(),
+            waiting_for_game: false,
             preparing: false,
             prepared_root: None,
             target_changed: false,

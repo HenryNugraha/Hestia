@@ -1038,10 +1038,12 @@ pub(crate) enum TextKey {
     FrameworkUseThatCopy,
     FrameworkKeepMine,
     FrameworkUndecidedTooltip,
+    TasksWaitingForGameToClose,
+    TasksInstallNow,
 }
 
 impl TextKey {
-    const COUNT: usize = Self::FrameworkUndecidedTooltip as usize + 1;
+    const COUNT: usize = Self::TasksInstallNow as usize + 1;
 }
 
 include!("i18n/en_us.rs");
@@ -1231,6 +1233,14 @@ impl TextCatalog {
 
     fn task_queued_progress(self) -> &'static str {
         self.get(TextKey::TasksQueuedProgress)
+    }
+
+    fn task_waiting_for_game_to_close(self) -> &'static str {
+        self.get(TextKey::TasksWaitingForGameToClose)
+    }
+
+    fn task_install_now(self) -> &'static str {
+        self.get(TextKey::TasksInstallNow)
     }
 
     fn task_installing_mod_files(self) -> &'static str {

@@ -558,6 +558,7 @@ mod bundle_tests {
             super::super::install_candidate_with_state_verified_cancelable(
                 &source,
                 "Mod",
+                None,
                 &mods,
                 None,
                 ConflictChoice::Replace,

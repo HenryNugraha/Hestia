@@ -127,6 +127,7 @@ fn spawn_install_workers(
                         gb_profile,
                         expected_manifest,
                         archive_to_fingerprint,
+                        update_folder_rename,
                     } => {
                         let prepared = prepared_cache.lock().unwrap().remove(&job_id);
                         let Some(prepared) = prepared else {
@@ -171,11 +172,12 @@ fn spawn_install_workers(
                                 let mut installed_candidate_labels = Vec::new();
                                 let mut target_cleaned =
                                     HashSet::with_capacity(preferred_names.len());
+                                let mut update_folder_landed_as: Option<String> = None;
                                 let source_is_archive = prepared.source_is_archive;
 
                                 for (i, &idx) in candidate_indices.iter().enumerate() {
-                                    let preferred_name = &preferred_names[i];
-                                    importing::validate_install_folder_name(preferred_name)?;
+                                    let wanted_name = &preferred_names[i];
+                                    importing::validate_install_folder_name(wanted_name)?;
                                     let candidate = prepared
                                         .inspection
                                         .candidates
@@ -183,7 +185,7 @@ fn spawn_install_workers(
                                         .ok_or_else(|| anyhow!("invalid candidate index"))?;
 
                                     let current_choice = if choice == ConflictChoice::Replace {
-                                        if target_cleaned.insert(preferred_name.clone()) {
+                                        if target_cleaned.insert(wanted_name.clone()) {
                                             ConflictChoice::Replace
                                         } else {
                                             ConflictChoice::Merge
@@ -192,10 +194,23 @@ fn spawn_install_workers(
                                         choice
                                     };
 
+                                    let renames_this_folder = update_folder_rename
+                                        .as_ref()
+                                        .filter(|rename| rename.to == *wanted_name);
+                                    let (folder_name, replaced_folder_name) =
+                                        match (renames_this_folder, &update_folder_landed_as) {
+                                            (Some(_), Some(landed)) => (landed.as_str(), None),
+                                            (Some(rename), None) => {
+                                                (wanted_name.as_str(), Some(rename.from.as_str()))
+                                            }
+                                            (None, _) => (wanted_name.as_str(), None),
+                                        };
+
                                     let installed_path =
                                         importing::install_candidate_with_state_verified_cancelable(
                                             &candidate.path,
-                                            preferred_name,
+                                            folder_name,
+                                            replaced_folder_name,
                                             &target_root,
                                             disabled_target_root.as_deref(),
                                             current_choice,
@@ -208,6 +223,13 @@ fn spawn_install_workers(
                                             &cancel,
                                         )?
                                         .ok_or_else(|| anyhow!("Import cancelled"))?;
+                                    if renames_this_folder.is_some()
+                                        && update_folder_landed_as.is_none()
+                                    {
+                                        update_folder_landed_as = installed_path
+                                            .file_name()
+                                            .map(|name| name.to_string_lossy().into_owned());
+                                    }
                                     if !installed_paths.contains(&installed_path) {
                                         installed_paths.push(installed_path.clone());
                                     }

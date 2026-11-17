@@ -285,6 +285,7 @@ fn update_check_error_outcomes(
             profile_cached_at: None,
             peer_fingerprint,
             identified_file_set: None,
+            compared_dropped_archive: None,
         })
         .collect()
 }
@@ -304,6 +305,7 @@ fn spawn_update_check_worker(
             let peer_groups = group_update_check_items(request.peer_items);
             let mut target_groups = group_update_check_items(request.items);
             let untracked_mod_folders = request.untracked_mod_folders;
+            let dropped_archives_to_compare = request.dropped_archives_to_compare;
             let mut watch_groups: HashMap<(String, u64, bool), Vec<FrameworkWatch>> = HashMap::new();
             for watch in request.framework_watches {
                 watch_groups
@@ -338,6 +340,14 @@ fn spawn_update_check_worker(
                                 .map(|folder| (item.0.clone(), folder.clone()))
                         })
                         .collect();
+                    let dropped_archives: HashMap<String, ImportedArchive> = target_items
+                        .iter()
+                        .filter_map(|item| {
+                            dropped_archives_to_compare
+                                .get(&item.0)
+                                .map(|archive| (item.0.clone(), archive.clone()))
+                        })
+                        .collect();
                     let (fingerprint_items, _) = merge_target_items_into_peer_group(
                         peer_items.clone(),
                         &target_items,
@@ -369,6 +379,7 @@ fn spawn_update_check_worker(
                                 profile_cached_at,
                                  peer_fingerprint,
                                 identified_file_set: None,
+                                compared_dropped_archive: None,
                             }
                         };
                         match gamebanana::fetch_profile_async_typed(&client, gb_id, gb_is_tool).await
@@ -416,7 +427,7 @@ fn spawn_update_check_worker(
                                     .await;
                                 }
                                 attach_cached_file_listings(&portable, &mut profile).await;
-                                let identified_file_sets = identified_untracked_file_sets(
+                                let mut identified_file_sets = identified_untracked_file_sets(
                                     &client,
                                     &portable,
                                     &mut profile,
@@ -425,6 +436,14 @@ fn spawn_update_check_worker(
                                     &framework_copies,
                                 )
                                 .await;
+                                identified_file_sets.extend(
+                                    recorded_files_replaced_by_dropped_archives(
+                                        &profile,
+                                        &target_items,
+                                        &dropped_archives,
+                                        &framework_copies,
+                                    ),
+                                );
                                 let (full_items, target_positions) =
                                     merge_target_items_into_peer_group(peer_items, &target_items);
                                 let group_items =
@@ -509,6 +528,10 @@ fn spawn_update_check_worker(
                                         );
                                         outcome.identified_file_set =
                                             identified_file_sets.get(&item.0).cloned();
+                                        outcome.compared_dropped_archive = dropped_archives
+                                            .get(&item.0)
+                                            .filter(|_| !is_unavailable)
+                                            .cloned();
                                         outcome
                                     })
                                     .collect::<Vec<_>>();

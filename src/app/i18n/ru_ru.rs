@@ -1044,4 +1044,6 @@ const RU_RU: [&str; TEXT_KEY_COUNT] = [
     "Использовать ту копию", // FrameworkUseThatCopy
     "Оставить мою", // FrameworkKeepMine
     "Найдена другая копия этого фреймворка, и Hestia не может определить, новее ли она вашей. Нажмите, чтобы решить.", // FrameworkUndecidedTooltip
+    "Ожидание закрытия игры", // TasksWaitingForGameToClose
+    "Установить сейчас", // TasksInstallNow
 ];

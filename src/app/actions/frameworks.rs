@@ -599,11 +599,16 @@ impl HestiaApp {
                 .is_some_and(|meta| meta.explicit_resolution.is_some())
         };
         let held_behind_me = has_explicit_resolution(&job_id);
+        let updates_my_mod = |id: &u64| {
+            self.pending_browse_install_meta
+                .get(id)
+                .is_some_and(|other_meta| self.job_updates_same_mod(job_id, other_meta))
+        };
         let queued_installs = self
             .install_queue
             .iter()
             .map(|job| job.id)
-            .filter(|id| !(held_behind_me && has_explicit_resolution(id)));
+            .filter(|id| !(held_behind_me && has_explicit_resolution(id)) && !updates_my_mod(id));
         let unprepared_bundle_members = self
             .thalia_install_bundles
             .iter()
@@ -1121,6 +1126,7 @@ impl HestiaApp {
                     preserve_existing_state: false,
                     preserved_states: Vec::new(),
                     category_id: None,
+                    update_folder_rename: None,
                 },
             );
             self.frameworks.inspected.insert(child.job_id);

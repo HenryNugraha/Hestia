@@ -2726,6 +2726,7 @@ fn remember_imported_archive(
                 .imported_archive = Some(ImportedArchive {
                 md5: md5.to_owned(),
                 candidate_labels,
+                dropped_over_recorded_file: None,
             });
         }
         None => {
@@ -2741,6 +2742,100 @@ fn mod_awaits_file_identification(mod_entry: &ModEntry) -> bool {
         && mod_entry.source.as_ref().is_some_and(|source| {
             linked_page(source).is_some() && !file_set_tracks_remote_files(&source.file_set)
         })
+}
+
+fn note_drop_over_recorded_file(mod_entry: &mut ModEntry) -> bool {
+    if mod_framework_record(mod_entry).is_some() {
+        return false;
+    }
+    let folder_after_drop = FolderStateAfterDrop {
+        content_mtime: mod_entry.content_mtime,
+        ini_hash: mod_entry.ini_hash.clone(),
+    };
+    let Some(source) = mod_entry.source.as_mut() else {
+        return false;
+    };
+    if linked_page(source).is_none() || !file_set_tracks_remote_files(&source.file_set) {
+        return false;
+    }
+    let Some(imported_archive) = source.imported_archive.as_mut() else {
+        return false;
+    };
+    imported_archive.dropped_over_recorded_file = Some(folder_after_drop);
+    true
+}
+
+fn dropped_archives_to_compare(
+    items: &[UpdateCheckItem],
+    mods: &[ModEntry],
+) -> HashMap<String, ImportedArchive> {
+    let tracked_ids: HashSet<&str> = items
+        .iter()
+        .filter(|item| file_set_tracks_remote_files(&item.4))
+        .map(|item| item.0.as_str())
+        .collect();
+    if tracked_ids.is_empty() {
+        return HashMap::new();
+    }
+    mods.iter()
+        .filter(|entry| {
+            tracked_ids.contains(entry.id.as_str()) && mod_framework_record(entry).is_none()
+        })
+        .filter_map(|entry| {
+            let imported_archive = entry.source.as_ref()?.imported_archive.as_ref()?;
+            imported_archive
+                .dropped_over_recorded_file
+                .is_some()
+                .then(|| (entry.id.clone(), imported_archive.clone()))
+        })
+        .collect()
+}
+
+fn recorded_files_replaced_by_dropped_archives(
+    profile: &gamebanana::ProfileResponse,
+    target_items: &[UpdateCheckItem],
+    dropped_archives: &HashMap<String, ImportedArchive>,
+    framework_copies: &HashSet<u64>,
+) -> HashMap<String, FileSetRecipe> {
+    target_items
+        .iter()
+        .filter_map(|item| {
+            let dropped_archive = dropped_archives.get(&item.0)?;
+            let file_set = file_set_identified_by_imported_archive(
+                profile,
+                Some(dropped_archive),
+                framework_copies,
+            )?;
+            Some((item.0.clone(), file_set))
+        })
+        .collect()
+}
+
+fn apply_dropped_archive_comparison_if_current(
+    mod_entry: &mut ModEntry,
+    compared_dropped_archive: Option<&ImportedArchive>,
+    dropped_file_is_on_page: bool,
+) -> bool {
+    let Some(compared_dropped_archive) = compared_dropped_archive else {
+        return true;
+    };
+    let Some(source) = mod_entry.source.as_mut() else {
+        return false;
+    };
+    let Some(folder_after_drop) = source
+        .imported_archive
+        .as_mut()
+        .filter(|imported_archive| **imported_archive == *compared_dropped_archive)
+        .and_then(|imported_archive| imported_archive.dropped_over_recorded_file.take())
+    else {
+        return false;
+    };
+    if dropped_file_is_on_page {
+        source.baseline_content_mtime = folder_after_drop.content_mtime;
+        source.baseline_ini_hash = folder_after_drop.ini_hash;
+        source.accepted_local_changes = None;
+    }
+    true
 }
 
 fn newest_page_file_with_md5<'a>(
@@ -4569,18 +4664,22 @@ impl HestiaApp {
     }
 
     fn queue_update_check_for_linked_mods(&mut self, target_game_id: Option<&str>) {
-        self.queue_update_check_for_linked_mods_internal(target_game_id, false);
+        self.queue_update_check_for_linked_mods_internal(
+            target_game_id,
+            LinkedUpdateCheck::WithinCooldown,
+        );
     }
 
     fn queue_update_check_for_linked_mods_force(&mut self, target_game_id: Option<&str>) {
-        self.queue_update_check_for_linked_mods_internal(target_game_id, true);
+        self.queue_update_check_for_linked_mods_internal(target_game_id, LinkedUpdateCheck::Forced);
     }
 
     fn queue_update_check_for_linked_mods_internal(
         &mut self,
         target_game_id: Option<&str>,
-        force: bool,
+        check: LinkedUpdateCheck,
     ) {
+        let force = check == LinkedUpdateCheck::Forced;
         let round_games: Vec<String> = target_game_id
             .map(|game_id| vec![game_id.to_string()])
             .unwrap_or_else(|| {
@@ -4593,7 +4692,7 @@ impl HestiaApp {
         self.thalia_matching.begin_round(round_games.iter().cloned());
         if force {
             self.thalia_matching
-                .mark_force_refresh_for_games(round_games);
+                .mark_force_refresh_for_games(round_games.clone());
         }
         if self.folder_batch_job.is_some()
             || target_game_id.is_some_and(|game_id| self.folder_batch_game_busy(game_id))
@@ -4610,7 +4709,7 @@ impl HestiaApp {
         const UPDATE_CHECK_COOLDOWN_SECS: i64 = 1800;
         let now = chrono::Utc::now();
 
-        let allow_network = force || {
+        let allow_network = check.ignores_cooldown() || {
             let schedule_key = target_game_id.unwrap_or_default();
             !self
                 .state
@@ -4621,6 +4720,10 @@ impl HestiaApp {
                         < UPDATE_CHECK_COOLDOWN_SECS
                 })
         };
+        if allow_network {
+            self.hourly_update_check
+                .full_check_went_online(round_games, logic_time());
+        }
         self.build_update_check_peer_context();
         let cached_evidence = build_cached_update_evidence(&self.state.mods, target_game_id);
         let mut items = Vec::with_capacity(self.state.mods.len());
@@ -4809,6 +4912,7 @@ impl HestiaApp {
                     profile_cached_at,
                     peer_fingerprint,
                     identified_file_set,
+                    compared_dropped_archive,
                 } = outcome;
                 let group_key = (game_id.clone(), gb_id, gb_is_tool);
                 if update_check_group_fingerprint_for_group(
@@ -4848,6 +4952,14 @@ impl HestiaApp {
                 }) else {
                     continue;
                 };
+                if !apply_dropped_archive_comparison_if_current(
+                    &mut self.state.mods[mod_index],
+                    compared_dropped_archive.as_ref(),
+                    identified_file_set.is_some(),
+                ) {
+                    self.pending_update_check_mods.insert(mod_id.clone());
+                    continue;
+                }
                 if let Some(profile) = profile.as_ref()
                     && self.pending_link_category_mods.remove(&mod_id)
                 {
@@ -5013,7 +5125,7 @@ impl HestiaApp {
                 self.pending_update_check_mods.insert(mod_id.clone());
             }
             for mod_id in auto_update_ids {
-                self.queue_update_apply(&mod_id);
+                self.queue_update_apply_started_by(&mod_id, UpdateStarter::Hestia);
             }
             if let Some(game_id) = self.pending_update_check_game.take() {
                 self.queue_update_check_for_linked_mods(Some(&game_id));
@@ -5722,14 +5834,6 @@ impl HestiaApp {
             target_category_id,
             imported_archive_md5,
         } = payload;
-        let post_install_rename = pending_meta
-            .as_ref()
-            .and_then(|meta| {
-                meta.update_target_mod_id
-                    .as_ref()
-                    .zip(meta.post_install_rename_to.as_ref())
-                    .map(|(mod_id, name)| (mod_id.clone(), name.clone()))
-            });
         for path in &installed_paths {
             self.pending_known_installed_paths.remove(path);
         }
@@ -5765,7 +5869,10 @@ impl HestiaApp {
                             .map(|(_, label)| label.clone())
                             .collect(),
                     );
-                    if imported_archive_md5.is_some() && mod_awaits_file_identification(mod_entry) {
+                    if imported_archive_md5.is_some()
+                        && (mod_awaits_file_identification(mod_entry)
+                            || note_drop_over_recorded_file(mod_entry))
+                    {
                         mods_to_identify_now.push(mod_entry.id.clone());
                     }
                     let backend = self
@@ -5920,23 +6027,6 @@ impl HestiaApp {
         }
         for mod_id in &mods_to_identify_now {
             self.queue_update_check_for_mod(mod_id);
-        }
-        if let Some((target_mod_id, rename_to)) = post_install_rename {
-            match self.rename_mod_folder(&target_mod_id, &rename_to) {
-                Ok(()) => {
-                    self.log_action(self.text().action_renamed(), &rename_to);
-                    self.save_state();
-                    if let Some(mod_entry) = self.state.mods.iter().find(|m| m.id == target_mod_id) {
-                        first_mod_name = mod_entry.folder_name.clone();
-                    }
-                }
-                Err(err) => {
-                    self.report_warn(
-                        format!("post-install rename failed: {err:#}"),
-                        Some(self.text().rename_failed()),
-                    );
-                }
-            }
         }
         self.run_xxmi_persist_import_restore(&newly_installed_ids);
         let install_reload_trigger = if pending_meta
@@ -6491,15 +6581,19 @@ impl HestiaApp {
     }
 
     fn queue_update_apply(&mut self, mod_entry_id: &str) -> bool {
+        self.queue_update_apply_started_by(mod_entry_id, UpdateStarter::User)
+    }
+
+    fn queue_update_apply_started_by(&mut self, mod_entry_id: &str, starter: UpdateStarter) -> bool {
         let Some(mod_entry) = self.state.mods.iter().find(|m| m.id == mod_entry_id).cloned() else { return false; };
         if self.has_active_update_for_mod(&mod_entry) {
             return false;
         }
         let thalia_plan = self.thalia_update_install_plan(mod_entry_id);
-        if self
-            .mod_action_lock_reason(&mod_entry, ModMutationKind::UpdateExisting)
-            .is_some()
-        {
+        let lock_reason = self.mod_action_lock_reason(&mod_entry, ModMutationKind::UpdateExisting);
+        let waits_for_game_to_close =
+            starter == UpdateStarter::Hestia && lock_reason == Some(MODS_LOCKED_BLOCK_REASON);
+        if lock_reason.is_some() && !waits_for_game_to_close {
             self.report_locked_mods(Some(self.text().update_unavailable()));
             return false;
         }
@@ -6527,6 +6621,9 @@ impl HestiaApp {
             None,
             mod_entry.unsafe_content,
         );
+        if starter == UpdateStarter::Hestia {
+            self.installs_started_by_hestia.insert(task_id);
+        }
 
         self.browse_state.pending_installs.push(PendingBrowseInstall {
             task_id,
@@ -7979,6 +8076,7 @@ mod update_signature_tests {
         let added_from = ImportedArchive {
             md5: OLD_ARCHIVE_MD5.to_owned(),
             candidate_labels: vec!["Skin".to_owned()],
+            dropped_over_recorded_file: None,
         };
         hand_linked
             .source
@@ -8318,6 +8416,7 @@ mod update_signature_tests {
         let imported_archive = ImportedArchive {
             md5: archive_md5.to_owned(),
             candidate_labels: Vec::new(),
+            dropped_over_recorded_file: None,
         };
         file_set_identified_by_imported_archive(page, Some(&imported_archive), &HashSet::new())
             .map(|file_set| file_set.selected_file_ids[0])
@@ -8424,6 +8523,7 @@ mod update_signature_tests {
             Some(ImportedArchive {
                 md5: OLD_ARCHIVE_MD5.to_owned(),
                 candidate_labels: vec!["Skin".to_owned()],
+                dropped_over_recorded_file: None,
             })
         );
 
@@ -8498,6 +8598,7 @@ mod update_signature_tests {
         let imported_archive = ImportedArchive {
             md5: OLD_ARCHIVE_MD5.to_owned(),
             candidate_labels: Vec::new(),
+            dropped_over_recorded_file: None,
         };
         assert_eq!(
             file_set_identified_by_imported_archive(
@@ -8519,6 +8620,7 @@ mod update_signature_tests {
         let imported_archive = ImportedArchive {
             md5: NEW_ARCHIVE_MD5.to_owned(),
             candidate_labels: vec!["Skin".to_owned(), "Hair".to_owned()],
+            dropped_over_recorded_file: None,
         };
         let identified =
             file_set_identified_by_imported_archive(&page, Some(&imported_archive), &HashSet::new())
@@ -8554,6 +8656,161 @@ mod update_signature_tests {
             stored_update_evidence(&mod_entry).state,
             ModUpdateState::UpdateAvailable
         );
+    }
+
+    fn tracked_mod_replaced_by_drop(
+        page: &gamebanana::ProfileResponse,
+        recorded_file: &gamebanana::ModFile,
+        dropped_archive_md5: &str,
+    ) -> ModEntry {
+        let mut mod_entry = cached_mod_entry_with_file("skin", page, recorded_file);
+        let installed_at = Utc::now();
+        let source = mod_entry.source.as_mut().expect("source metadata");
+        source.baseline_content_mtime = Some(installed_at);
+        source.baseline_ini_hash = Some("recorded file".to_owned());
+        mod_entry.content_mtime = Some(installed_at + chrono::Duration::seconds(60));
+        mod_entry.ini_hash = Some("dropped archive".to_owned());
+        remember_imported_archive(&mut mod_entry.source, Some(dropped_archive_md5), Vec::new());
+        assert!(!mod_awaits_file_identification(&mod_entry));
+        assert!(note_drop_over_recorded_file(&mut mod_entry));
+        mod_entry
+    }
+
+    fn compare_dropped_archive(
+        mod_entry: &mut ModEntry,
+        page: &gamebanana::ProfileResponse,
+    ) -> Option<FileSetRecipe> {
+        let mod_id = mod_entry.id.clone();
+        let items = [check_item(mod_entry)];
+        let mods = std::slice::from_ref(&*mod_entry);
+        assert!(untracked_mod_folders(&items, mods).is_empty());
+        let dropped_archives = dropped_archives_to_compare(&items, mods);
+        let identified =
+            recorded_files_replaced_by_dropped_archives(page, &items, &dropped_archives, &HashSet::new())
+                .remove(&mod_id);
+        assert!(apply_dropped_archive_comparison_if_current(
+            mod_entry,
+            dropped_archives.get(&mod_id),
+            identified.is_some(),
+        ));
+        if let Some(identified) = identified.clone() {
+            let source = mod_entry.source.as_mut().expect("source metadata");
+            apply_identified_file_set(source, identified, None, Some(page));
+        }
+        identified
+    }
+
+    fn drop_comparison_pending(mod_entry: &ModEntry) -> bool {
+        !dropped_archives_to_compare(&[check_item(mod_entry)], std::slice::from_ref(mod_entry))
+            .is_empty()
+    }
+
+    #[test]
+    fn archive_dropped_over_a_recorded_file_becomes_the_record_when_it_is_on_the_page() {
+        let page = page_with_both_versions();
+        let mut mod_entry = tracked_mod_replaced_by_drop(&page, &page.archived_files[0], NEW_ARCHIVE_MD5);
+        assert!(mod_has_local_changes_for_update_check(&mod_entry));
+        assert!(drop_comparison_pending(&mod_entry));
+
+        let identified = compare_dropped_archive(&mut mod_entry, &page).expect("dropped file found");
+        assert_eq!(identified.selected_file_ids, [20]);
+        assert_eq!(
+            mod_entry.source.as_ref().expect("source metadata").file_set,
+            identified
+        );
+        assert!(
+            !mod_has_local_changes_for_update_check(&mod_entry),
+            "the folder is a clean copy of the dropped file"
+        );
+        assert_eq!(check_and_store_page(&mut mod_entry, &page), ModUpdateState::UpToDate);
+        assert!(!drop_comparison_pending(&mod_entry), "compared only once");
+
+        mod_entry.ini_hash = Some("edited after the drop".to_owned());
+        assert!(mod_has_local_changes_for_update_check(&mod_entry));
+    }
+
+    #[test]
+    fn archive_dropped_over_a_recorded_file_changes_nothing_when_it_is_not_on_the_page() {
+        let page = page_with_both_versions();
+        let mut mod_entry =
+            tracked_mod_replaced_by_drop(&page, &page.archived_files[0], "00000000000000000000000000000000");
+        let recorded = mod_entry.source.as_ref().expect("source metadata").file_set.clone();
+
+        assert_eq!(compare_dropped_archive(&mut mod_entry, &page), None);
+        assert_eq!(mod_entry.source.as_ref().expect("source metadata").file_set, recorded);
+        assert!(mod_has_local_changes_for_update_check(&mod_entry));
+        assert!(!drop_comparison_pending(&mod_entry), "compared only once");
+    }
+
+    #[test]
+    fn only_a_drop_over_a_linked_mod_with_a_recorded_file_waits_for_the_comparison() {
+        let page = page_with_both_versions();
+        let mut without_recorded_file = freshly_hand_linked_mod_entry("skin", &page);
+        remember_imported_archive(&mut without_recorded_file.source, Some(NEW_ARCHIVE_MD5), Vec::new());
+        assert!(!note_drop_over_recorded_file(&mut without_recorded_file));
+
+        let mut unlinked = cached_mod_entry_with_file("skin", &page, &page.files[0]);
+        unlinked.source.as_mut().expect("source metadata").gamebanana = None;
+        remember_imported_archive(&mut unlinked.source, Some(NEW_ARCHIVE_MD5), Vec::new());
+        assert!(!note_drop_over_recorded_file(&mut unlinked));
+
+        let mut framework = cached_mod_entry_with_file("skin", &page, &page.files[0]);
+        framework.source.as_mut().expect("source metadata").framework = Some(FrameworkRecord::default());
+        remember_imported_archive(&mut framework.source, Some(NEW_ARCHIVE_MD5), Vec::new());
+        assert!(!note_drop_over_recorded_file(&mut framework));
+
+        let mut merged_into = cached_mod_entry_with_file("skin", &page, &page.files[0]);
+        remember_imported_archive(&mut merged_into.source, None, Vec::new());
+        assert!(!note_drop_over_recorded_file(&mut merged_into));
+    }
+
+    #[test]
+    fn check_sent_before_a_newer_drop_leaves_the_newer_drop_waiting() {
+        let page = page_with_both_versions();
+        let mut mod_entry = tracked_mod_replaced_by_drop(&page, &page.archived_files[0], NEW_ARCHIVE_MD5);
+        let first_drop = dropped_archives_to_compare(&[check_item(&mod_entry)], std::slice::from_ref(&mod_entry))
+            .remove(&mod_entry.id)
+            .expect("first drop waits");
+
+        assert!(apply_dropped_archive_comparison_if_current(&mut mod_entry, None, false));
+        assert!(drop_comparison_pending(&mod_entry), "a failed check compares nothing");
+
+        mod_entry.ini_hash = Some("second dropped archive".to_owned());
+        remember_imported_archive(&mut mod_entry.source, Some(OLD_ARCHIVE_MD5), Vec::new());
+        assert!(note_drop_over_recorded_file(&mut mod_entry));
+        assert!(!apply_dropped_archive_comparison_if_current(
+            &mut mod_entry,
+            Some(&first_drop),
+            true,
+        ));
+        assert!(drop_comparison_pending(&mod_entry));
+        assert!(mod_has_local_changes_for_update_check(&mod_entry));
+
+        remember_imported_archive(&mut mod_entry.source, None, Vec::new());
+        assert!(!apply_dropped_archive_comparison_if_current(
+            &mut mod_entry,
+            Some(&first_drop),
+            true,
+        ));
+    }
+
+    #[test]
+    fn imported_archive_saved_before_drop_comparisons_still_loads() {
+        let saved = serde_json::json!({ "md5": OLD_ARCHIVE_MD5 });
+        let loaded: ImportedArchive = serde_json::from_value(saved).expect("loaded archive");
+        assert_eq!(loaded.dropped_over_recorded_file, None);
+        assert!(!serde_json::to_value(&loaded)
+            .expect("saved archive")
+            .as_object()
+            .expect("archive fields")
+            .contains_key("dropped_over_recorded_file"));
+
+        let page = page_with_both_versions();
+        let mod_entry = tracked_mod_replaced_by_drop(&page, &page.archived_files[0], NEW_ARCHIVE_MD5);
+        let source = mod_entry.source.expect("source metadata");
+        let saved = serde_json::to_value(&source).expect("saved source");
+        let reloaded: ModSourceData = serde_json::from_value(saved).expect("reloaded source");
+        assert_eq!(reloaded, source);
     }
 
     #[test]
@@ -8737,7 +8994,7 @@ mod update_signature_tests {
             update_target_was_disabled: false,
             install_state: ModInstallState::Enabled,
             preserve_existing_state: false,
-            post_install_rename_to: None,
+            folder_name_after_update: None,
             profile_cached_at: None,
             is_tool: false,
             explicit_resolution: None,
