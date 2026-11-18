@@ -4,19 +4,6 @@ enum UpdateStarter {
     Hestia,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LinkedUpdateCheck {
-    WithinCooldown,
-    Hourly,
-    Forced,
-}
-
-impl LinkedUpdateCheck {
-    fn ignores_cooldown(self) -> bool {
-        self != Self::WithinCooldown
-    }
-}
-
 struct InstallWaitingForGame {
     game_id: String,
     title: String,
@@ -76,8 +63,10 @@ impl HestiaApp {
             ctx.request_repaint_after(Duration::from_secs_f64(wait_secs));
             return;
         }
-        if self.update_check_inflight
+        if self.startup_scan_loading
+            || self.update_check_inflight
             || self.refresh_inflight
+            || !self.install_inflight.is_empty()
             || self.folder_batch_job.is_some()
             || self.folder_batch_game_busy(&game_id)
             || self.profile_operation_locks_app()
@@ -85,7 +74,14 @@ impl HestiaApp {
             ctx.request_repaint_after(BUSY_RETRY);
             return;
         }
-        self.queue_update_check_for_linked_mods_internal(Some(&game_id), LinkedUpdateCheck::Hourly);
+        self.hourly_update_check
+            .full_check_went_online([game_id], logic_time());
+        if self
+            .selected_game_readiness()
+            .is_some_and(|readiness| readiness.game_present)
+        {
+            self.refresh_with_toast();
+        }
     }
 
     fn install_target_mod_id(&self, task_id: u64) -> Option<&str> {
@@ -323,13 +319,6 @@ mod waiting_installs_tests {
         hourly.full_check_went_online(["game".to_string()], 1800.0);
         assert_eq!(hourly.seconds_until_due("game", 3600.0), 1800.0);
         assert_eq!(hourly.seconds_until_due("other", 3600.0), 0.0);
-    }
-
-    #[test]
-    fn only_the_hourly_and_forced_checks_ignore_the_cooldown() {
-        assert!(!LinkedUpdateCheck::WithinCooldown.ignores_cooldown());
-        assert!(LinkedUpdateCheck::Hourly.ignores_cooldown());
-        assert!(LinkedUpdateCheck::Forced.ignores_cooldown());
     }
 
     #[test]

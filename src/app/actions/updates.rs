@@ -4664,22 +4664,18 @@ impl HestiaApp {
     }
 
     fn queue_update_check_for_linked_mods(&mut self, target_game_id: Option<&str>) {
-        self.queue_update_check_for_linked_mods_internal(
-            target_game_id,
-            LinkedUpdateCheck::WithinCooldown,
-        );
+        self.queue_update_check_for_linked_mods_internal(target_game_id, false);
     }
 
     fn queue_update_check_for_linked_mods_force(&mut self, target_game_id: Option<&str>) {
-        self.queue_update_check_for_linked_mods_internal(target_game_id, LinkedUpdateCheck::Forced);
+        self.queue_update_check_for_linked_mods_internal(target_game_id, true);
     }
 
     fn queue_update_check_for_linked_mods_internal(
         &mut self,
         target_game_id: Option<&str>,
-        check: LinkedUpdateCheck,
+        force: bool,
     ) {
-        let force = check == LinkedUpdateCheck::Forced;
         let round_games: Vec<String> = target_game_id
             .map(|game_id| vec![game_id.to_string()])
             .unwrap_or_else(|| {
@@ -4709,7 +4705,7 @@ impl HestiaApp {
         const UPDATE_CHECK_COOLDOWN_SECS: i64 = 1800;
         let now = chrono::Utc::now();
 
-        let allow_network = check.ignores_cooldown() || {
+        let allow_network = force || {
             let schedule_key = target_game_id.unwrap_or_default();
             !self
                 .state
