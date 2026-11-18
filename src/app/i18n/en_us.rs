@@ -816,8 +816,8 @@ const EN_US: [&str; TEXT_KEY_COUNT] = [
     "Translation in progress", // TranslationInProgress
 
     // Settings: Advanced renderer
-    "Renderer", // SettingsAdvancedRendererSection
-    "Graphics API:", // SettingsAdvancedRendererGraphicsApi
+    "Hestia's Renderer", // SettingsAdvancedRendererSection
+    "Draw Hestia's interface with:", // SettingsAdvancedRendererGraphicsApi
     "Auto (recommended)", // SettingsAdvancedRendererAuto
     "Active renderer: {backend}", // SettingsAdvancedRendererActive
     "Changes take effect after Hestia restarts.", // SettingsAdvancedRendererRestartHint

@@ -816,8 +816,8 @@ const ID_ID: [&str; TEXT_KEY_COUNT] = [
     "Sedang menerjemahkan", // TranslationInProgress
 
     // Settings: Advanced renderer
-    "Renderer", // SettingsAdvancedRendererSection
-    "API grafis:", // SettingsAdvancedRendererGraphicsApi
+    "Renderer Hestia", // SettingsAdvancedRendererSection
+    "Tampilkan Hestia dengan:", // SettingsAdvancedRendererGraphicsApi
     "Otomatis (disarankan)", // SettingsAdvancedRendererAuto
     "Renderer aktif: {backend}", // SettingsAdvancedRendererActive
     "Perubahan berlaku setelah Hestia dimulai ulang.", // SettingsAdvancedRendererRestartHint

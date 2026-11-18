@@ -816,8 +816,8 @@ const ZH_CN: [&str; TEXT_KEY_COUNT] = [
     "正在翻译", // TranslationInProgress
 
     // Settings: Advanced renderer
-    "渲染器", // SettingsAdvancedRendererSection
-    "图形 API：", // SettingsAdvancedRendererGraphicsApi
+    "Hestia 渲染器", // SettingsAdvancedRendererSection
+    "Hestia 界面绘制方式：", // SettingsAdvancedRendererGraphicsApi
     "自动（推荐）", // SettingsAdvancedRendererAuto
     "当前渲染器：{backend}", // SettingsAdvancedRendererActive
     "更改将在 Hestia 重启后生效。", // SettingsAdvancedRendererRestartHint
