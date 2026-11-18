@@ -226,7 +226,7 @@ pub struct StaticPreferences {
     pub library_uncategorized_first: bool,
     #[serde(default = "serde_default_true")]
     pub library_show_empty_category_folders: bool,
-    #[serde(default)]
+    #[serde(default = "ModStatusTargets::every_status")]
     pub update_check_statuses: ModStatusTargets,
     #[serde(default)]
     pub auto_update_statuses: ModStatusTargets,
@@ -319,7 +319,7 @@ impl Default for StaticPreferences {
             library_sort_category_first: false,
             library_uncategorized_first: false,
             library_show_empty_category_folders: true,
-            update_check_statuses: ModStatusTargets::default(),
+            update_check_statuses: ModStatusTargets::every_status(),
             auto_update_statuses: ModStatusTargets::default(),
             modified_update_behavior: ModifiedUpdateBehavior::default(),
             always_replace_on_update: true,
@@ -1101,6 +1101,16 @@ impl Default for ModStatusTargets {
             active: true,
             disabled: false,
             archived: false,
+        }
+    }
+}
+
+impl ModStatusTargets {
+    pub fn every_status() -> Self {
+        Self {
+            active: true,
+            disabled: true,
+            archived: true,
         }
     }
 }
