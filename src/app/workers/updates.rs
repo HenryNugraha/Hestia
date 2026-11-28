@@ -538,7 +538,7 @@ fn spawn_update_check_worker(
                                 (outcomes, framework_reports)
                             }
                             Err(err) => {
-                                let framework_reports = if framework_page_no_longer_exists(&err) {
+                                let framework_reports = if gamebanana_page_no_longer_exists(&err) {
                                     framework_page_gone_reports(&watches)
                                 } else {
                                     Vec::new()

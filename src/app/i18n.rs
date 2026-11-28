@@ -1040,10 +1040,29 @@ pub(crate) enum TextKey {
     FrameworkUndecidedTooltip,
     TasksWaitingForGameToClose,
     TasksInstallNow,
+
+    // 1-click install
+    OneClickTaskTitle,
+    OneClickBadLink,
+    OneClickNoReply,
+    OneClickOtherProgram,
+    OneClickOlderHestia,
+    OneClickRefused,
+    OneClickOfferedNextStart,
+    OneClickUnsupportedGame,
+    OneClickAlreadyInstalled,
+    OneClickNotInstalledYet,
+    OneClickUnreachable,
+    OneClickPageGone,
+    OneClickFileUnavailable,
+    SettingsOneClickArrival,
+    SettingsOneClickArrivalFront,
+    SettingsOneClickArrivalStay,
+    SettingsOneClickArrivalTooltip,
 }
 
 impl TextKey {
-    const COUNT: usize = Self::TasksInstallNow as usize + 1;
+    const COUNT: usize = Self::SettingsOneClickArrivalTooltip as usize + 1;
 }
 
 include!("i18n/en_us.rs");
@@ -1241,6 +1260,73 @@ impl TextCatalog {
 
     fn task_install_now(self) -> &'static str {
         self.get(TextKey::TasksInstallNow)
+    }
+
+    fn one_click_task_title(self) -> &'static str {
+        self.get(TextKey::OneClickTaskTitle)
+    }
+
+    pub(crate) fn one_click_bad_link(self) -> &'static str {
+        self.get(TextKey::OneClickBadLink)
+    }
+
+    pub(crate) fn one_click_no_reply(self) -> &'static str {
+        self.get(TextKey::OneClickNoReply)
+    }
+
+    pub(crate) fn one_click_other_program(self, path: &str) -> String {
+        self.get(TextKey::OneClickOtherProgram).replace("{path}", path)
+    }
+
+    pub(crate) fn one_click_older_hestia(self) -> &'static str {
+        self.get(TextKey::OneClickOlderHestia)
+    }
+
+    pub(crate) fn one_click_refused(self) -> &'static str {
+        self.get(TextKey::OneClickRefused)
+    }
+
+    pub(crate) fn one_click_offered_next_start(self) -> &'static str {
+        self.get(TextKey::OneClickOfferedNextStart)
+    }
+
+    fn one_click_unsupported_game(self, name: &str) -> String {
+        self.get(TextKey::OneClickUnsupportedGame).replace("{name}", name)
+    }
+
+    fn one_click_already_installed(self, name: &str) -> String {
+        self.get(TextKey::OneClickAlreadyInstalled).replace("{name}", name)
+    }
+
+    fn one_click_not_installed_yet(self) -> &'static str {
+        self.get(TextKey::OneClickNotInstalledYet)
+    }
+
+    fn one_click_unreachable(self) -> &'static str {
+        self.get(TextKey::OneClickUnreachable)
+    }
+
+    fn one_click_page_gone(self) -> &'static str {
+        self.get(TextKey::OneClickPageGone)
+    }
+
+    fn one_click_file_unavailable(self) -> &'static str {
+        self.get(TextKey::OneClickFileUnavailable)
+    }
+
+    fn on_one_click_install(self) -> &'static str {
+        self.get(TextKey::SettingsOneClickArrival)
+    }
+
+    fn one_click_arrival(self, arrival: OneClickArrival) -> &'static str {
+        match arrival {
+            OneClickArrival::BringToFront => self.get(TextKey::SettingsOneClickArrivalFront),
+            OneClickArrival::StayWhereItIs => self.get(TextKey::SettingsOneClickArrivalStay),
+        }
+    }
+
+    fn one_click_arrival_tooltip(self) -> &'static str {
+        self.get(TextKey::SettingsOneClickArrivalTooltip)
     }
 
     fn task_installing_mod_files(self) -> &'static str {

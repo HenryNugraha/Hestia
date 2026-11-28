@@ -19,3 +19,4 @@ include!("overlay_install.rs");
 include!("frameworks.rs");
 include!("framework_updates.rs");
 include!("waiting_installs.rs");
+include!("one_click.rs");

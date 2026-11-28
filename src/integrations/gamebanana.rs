@@ -525,6 +525,14 @@ pub struct SubmissionCategory {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct SubmissionGame {
+    #[serde(rename = "_idRow", default)]
+    pub id: u64,
+    #[serde(rename = "_sName", default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct ProfileResponse {
     #[serde(rename = "_idRow", default)]
     pub id: u64,
@@ -587,6 +595,8 @@ pub struct ProfileResponse {
     pub category: Option<SubmissionCategory>,
     #[serde(rename = "_aSuperCategory")]
     pub super_category: Option<SubmissionCategory>,
+    #[serde(rename = "_aGame", default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<SubmissionGame>,
     #[serde(
         rename = "update_history",
         default,
@@ -1382,17 +1392,28 @@ pub fn unavailable_reason(profile: &ProfileResponse) -> Option<String> {
     }
 }
 
+const GAMEBANANA_GAME_IDS: &[(&str, u64)] = &[
+    ("endfield", 21842),
+    ("wuwa", 20357),
+    ("genshin", 8552),
+    ("starrail", 18366),
+    ("honkai-impact", 10349),
+    ("zzz", 19567),
+    ("nte", 23012),
+];
+
 pub fn game_id_for_hestia(game_id: &str) -> Option<u64> {
-    match game_id {
-        "endfield" => Some(21842),
-        "wuwa" => Some(20357),
-        "genshin" => Some(8552),
-        "starrail" => Some(18366),
-        "honkai-impact" => Some(10349),
-        "zzz" => Some(19567),
-        "nte" => Some(23012),
-        _ => None,
-    }
+    GAMEBANANA_GAME_IDS
+        .iter()
+        .find(|(hestia_game, _)| *hestia_game == game_id)
+        .map(|(_, gamebanana_game)| *gamebanana_game)
+}
+
+pub fn hestia_game_for_gamebanana(gamebanana_game: u64) -> Option<&'static str> {
+    GAMEBANANA_GAME_IDS
+        .iter()
+        .find(|(_, id)| *id == gamebanana_game)
+        .map(|(hestia_game, _)| *hestia_game)
 }
 
 pub fn character_super_category_id_for_hestia(game_id: &str) -> Option<u64> {

@@ -88,45 +88,16 @@ fn try_restore_existing_window() -> Result<bool> {
 
 #[cfg(windows)]
 fn is_current_hestia_process(pid: u32) -> bool {
-    use std::os::windows::ffi::OsStringExt;
-
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{
-        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
-    };
-    use windows::core::PWSTR;
-
-    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+    let Some(target) = crate::protocol::process_image_path(pid) else {
         return false;
     };
-
-    let mut buffer = vec![0u16; 32_768];
-    let mut length = buffer.len() as u32;
-    let queried = unsafe {
-        QueryFullProcessImageNameW(
-            handle,
-            PROCESS_NAME_WIN32,
-            PWSTR(buffer.as_mut_ptr()),
-            &mut length,
-        )
-        .is_ok()
-    };
-    unsafe {
-        let _ = CloseHandle(handle);
-    }
-    if !queried || length == 0 {
-        return false;
-    }
-
-    let target = std::ffi::OsString::from_wide(&buffer[..length as usize]);
     let Ok(current) = std::env::current_exe() else {
         return false;
     };
     let same_executable = target
         .to_string_lossy()
         .eq_ignore_ascii_case(&current.to_string_lossy());
-    let hestia_name = Path::new(&target)
+    let hestia_name = target
         .file_stem()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {

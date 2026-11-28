@@ -792,6 +792,7 @@ impl HestiaApp {
                     Some(self.text().browse_detail_failed()),
                 );
             }
+            self.one_click_page_failed(mod_id, false);
             self.log_warn(format!(
                 "detail request timed out without a worker response; dropping it: mod {mod_id}"
             ));
@@ -1031,6 +1032,7 @@ impl HestiaApp {
                     .and_then(|source| source.gamebanana.as_ref())
                     .map(|link| gamebanana::is_tool_url(&link.url))
             })
+            .or_else(|| self.one_click.page_kind(mod_id))
             .unwrap_or(false);
         let include_update_history = update_source.is_some() && !is_tool;
         let existing_profile_json = preserve_existing_detail.then(|| {
@@ -1060,7 +1062,7 @@ impl HestiaApp {
                 self.state.mods.iter().find_map(|mod_entry| {
                     let source = mod_entry.source.as_ref()?;
                     let link = source.gamebanana.as_ref()?;
-                    (link.mod_id == mod_id)
+                    (link.mod_id == mod_id && gamebanana::is_tool_url(&link.url) == is_tool)
                         .then(|| source.raw_profile_json.clone())
                         .flatten()
                 })
@@ -1099,6 +1101,7 @@ impl HestiaApp {
                     Some(self.text().browse_detail_failed()),
                 );
             }
+            self.one_click_page_failed(mod_id, false);
         }
     }
 
@@ -1236,6 +1239,7 @@ impl HestiaApp {
             .map(|pending| pending.mod_id)
             .collect();
         pages.extend(browse.file_prompts.iter().map(|prompt| prompt.mod_id));
+        pages.extend(self.one_click.pages_in_use());
         pages.extend(
             self.game_overlay
                 .installs
@@ -2140,7 +2144,10 @@ impl HestiaApp {
                         translation_lang: None,
                         translation_loading: false,
                     };
-                    self.browse_state.details.insert(mod_id, Arc::new(cache));
+                    let loaded_detail = Arc::new(cache);
+                    self.browse_state
+                        .details
+                        .insert(mod_id, Arc::clone(&loaded_detail));
                     self.prune_browse_detail_cache();
                     if let Some(card) = self
                         .browse_state
@@ -2175,11 +2182,13 @@ impl HestiaApp {
                     ) {
                         self.resolve_mod_file_review(pending);
                     }
+                    self.one_click_page_loaded(mod_id, &loaded_detail);
                 }
                 BrowseEvent::DetailWarning {
                     _nonce,
                     mod_id,
                     warning,
+                    page_gone,
                 } => {
                     if self.browse_detail_request_nonces.get(&mod_id) != Some(&_nonce) {
                         continue;
@@ -2192,33 +2201,42 @@ impl HestiaApp {
                     } else {
                         self.report_warn(self.text().browse_detail_warning(mod_id, &warning), None);
                     }
+                    self.one_click_page_warned(mod_id, page_gone);
                 }
                 BrowseEvent::DetailFailed {
                     _nonce,
                     mod_id,
                     error,
+                    page_gone,
                 } => {
                     if self.browse_detail_request_nonces.get(&mod_id) != Some(&_nonce) {
                         continue;
                     }
                     self.browse_detail_request_nonces.remove(&mod_id);
                     self.browse_state.loading_details.remove(&mod_id);
+                    let mut others_waited = false;
                     let mut i = 0;
                     while i < self.browse_state.pending_installs.len() {
                         if self.browse_state.pending_installs[i].mod_id == mod_id {
                             let pending = self.browse_state.pending_installs.remove(i);
                             self.update_task_status(pending.task_id, TaskStatus::Failed);
+                            others_waited = true;
                         } else {
                             i += 1;
                         }
                     }
-                    take_file_reviews_waiting_for_page(
+                    others_waited |= !take_file_reviews_waiting_for_page(
                         &mut self.browse_state.pending_file_reviews,
                         mod_id,
-                    );
+                    )
+                    .is_empty();
+                    let one_click_waited = self.one_click_page_failed(mod_id, page_gone);
+                    let toast = others_waited
+                        || !one_click_waited
+                        || self.browse_state.selected_mod_id == Some(mod_id);
                     self.report_error_message(
                         self.text().browse_detail_failed_message(mod_id, &error),
-                        Some(self.text().browse_detail_failed()),
+                        toast.then(|| self.text().browse_detail_failed()),
                     );
                 }
                 BrowseEvent::UpdatesLoaded {

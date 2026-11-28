@@ -1046,4 +1046,23 @@ const RU_RU: [&str; TEXT_KEY_COUNT] = [
     "Найдена другая копия этого фреймворка, и Hestia не может определить, новее ли она вашей. Нажмите, чтобы решить.", // FrameworkUndecidedTooltip
     "Ожидание закрытия игры", // TasksWaitingForGameToClose
     "Установить сейчас", // TasksInstallNow
+
+    // 1-click install
+    "Мод с GameBanana", // OneClickTaskTitle
+    "Это не ссылка GameBanana для установки в 1 клик, поэтому Hestia не может установить по ней.", // OneClickBadLink
+    "Hestia уже открыта, но не ответила.", // OneClickNoReply
+    "Открыта Hestia из другой папки ({path}), поэтому ссылка ей не передана.", // OneClickOtherProgram
+    "Открыта старая версия Hestia. Перезапустите её, чтобы пользоваться установкой в 1 клик.", // OneClickOlderHestia
+    "Открытая Hestia не приняла эту ссылку.", // OneClickRefused
+    "Hestia предложит установить его при следующем запуске.", // OneClickOfferedNextStart
+    "{name} предназначен для игры, которую Hestia не поддерживает.", // OneClickUnsupportedGame
+    "{name} уже установлен.", // OneClickAlreadyInstalled
+    "Ещё не установлен", // OneClickNotInstalledYet
+    "Не удалось подключиться к GameBanana, поэтому установка в 1 клик не началась. Она ждёт в списке задач.", // OneClickUnreachable
+    "Мода, на который вы нажали, больше нет на GameBanana.", // OneClickPageGone
+    "Файл, на который вы нажали, больше недоступен на GameBanana. Выберите, какой установить.", // OneClickFileUnavailable
+    "При установке в 1 клик:", // SettingsOneClickArrival
+    "Вывести Hestia на передний план", // SettingsOneClickArrivalFront
+    "Оставить Hestia как есть", // SettingsOneClickArrivalStay
+    "Когда вы используете установку в 1 клик на GameBanana при открытой Hestia, она либо выходит на передний план, либо остаётся как есть. В любом случае Hestia сразу займётся модом.", // SettingsOneClickArrivalTooltip
 ];

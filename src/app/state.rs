@@ -652,6 +652,7 @@ pub struct HestiaApp {
     visible_gif_texture_keys: HashSet<String>,
     last_visible_gif_texture_keys: HashSet<String>,
     pending_events: PendingEventsFlags,
+    one_click: OneClickState,
 }
 
 #[derive(Default)]
@@ -1271,11 +1272,13 @@ enum BrowseEvent {
         _nonce: u64,
         mod_id: u64,
         warning: String,
+        page_gone: bool,
     },
     DetailFailed {
         _nonce: u64,
         mod_id: u64,
         error: String,
+        page_gone: bool,
     },
     UpdatesLoaded {
         _nonce: u64,

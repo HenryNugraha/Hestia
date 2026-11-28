@@ -46,7 +46,7 @@ use crate::{
         ImportSource, ImportedArchive, InterfaceSize, LaunchBehavior, LibraryCategoryDisplayMode, LibraryGroupMode,
         LibrarySort, MOD_META_DIR, MetadataSourceKind, ModCategory, ModCategorySortMode, ModEntry,
         ModInstallState, ModSourceData, ModStatus, ModStatusTargets, ModUpdateState,
-        ModifiedUpdateBehavior, OperationLogEntry, OverlayHotkey, OverlayHotkeyProblem,
+        ModifiedUpdateBehavior, OneClickArrival, OperationLogEntry, OverlayHotkey, OverlayHotkeyProblem,
         ProfileCatalog, ProfileId, ProfileRecord, RefusedThaliaAnswer, RefusedThaliaRequiredFile,
         ReloadHotkeyTrigger, RendererPreference,
         SearchSort, StagedAppUpdate, TaskEntry, TaskKind, TaskRetryPayload, TaskStatus,
@@ -59,6 +59,7 @@ use crate::{
         shortcut_modded_exe_candidates, vanilla_exe_file_names, xxmi_launcher_file_names,
     },
     persistence::{self, PortablePaths},
+    protocol::{OneClickInbox, OneClickLink, OneClickListener},
 };
 
 use self::content::{WHATS_NEW_DATE, WHATS_NEW_HIGHLIGHTS};
@@ -89,7 +90,7 @@ include!("util/mod.rs");
 
 static UI_REPAINT_CONTEXT: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 
-fn wake_ui() {
+pub(crate) fn wake_ui() {
     if let Some(ctx) = UI_REPAINT_CONTEXT.get() {
         ctx.request_repaint();
     }
@@ -166,6 +167,7 @@ impl eframe::App for HestiaApp {
         self.advance_frameworks();
         self.poll_hourly_update_check(ctx);
         self.release_installs_waiting_for_game(ctx);
+        self.poll_one_click(frame);
 
         if self.check_pending_process_work() {
             profiling::scope!("logic::queues");
@@ -320,6 +322,7 @@ impl eframe::App for HestiaApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.one_click.shut_down();
         self.invalidate_thalia_matching();
         crate::integrations::xxmi_persist::release_synthetic_keys_for_shutdown();
         self.shut_down_game_overlay();

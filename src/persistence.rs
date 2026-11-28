@@ -742,7 +742,88 @@ fn init_history_store(paths: &PortablePaths) -> Result<()> {
         );",
     )?;
     ensure_task_history_schema(&conn)?;
+    ensure_one_click_links_table(&conn)?;
     Ok(())
+}
+
+fn ensure_one_click_links_table(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS one_click_links (
+            link TEXT PRIMARY KEY,
+            task_id INTEGER NULL,
+            remembered_at TEXT NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RememberedOneClickLink {
+    pub link: String,
+    pub task_id: Option<u64>,
+}
+
+pub fn remember_one_click_link(paths: &PortablePaths, link: &str) -> Result<()> {
+    if let Some(parent) = paths.history_db.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let conn = open_history_db(paths)?;
+    ensure_one_click_links_table(&conn)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO one_click_links (link, task_id, remembered_at) VALUES (?1, NULL, ?2)",
+        params![link, Utc::now().to_rfc3339()],
+    )?;
+    Ok(())
+}
+
+pub fn load_one_click_links(paths: &PortablePaths) -> Result<Vec<RememberedOneClickLink>> {
+    let conn = open_history_db(paths)?;
+    ensure_one_click_links_table(&conn)?;
+    let mut stmt =
+        conn.prepare("SELECT link, task_id FROM one_click_links ORDER BY remembered_at, link")?;
+    let mut rows = stmt.query([])?;
+    let mut links = Vec::new();
+    while let Some(row) = rows.next()? {
+        links.push(RememberedOneClickLink {
+            link: row.get(0)?,
+            task_id: row
+                .get::<_, Option<i64>>(1)?
+                .and_then(|id| u64::try_from(id).ok()),
+        });
+    }
+    Ok(links)
+}
+
+pub fn forget_one_click_link(paths: &PortablePaths, link: &str) -> Result<()> {
+    let conn = open_history_db(paths)?;
+    ensure_one_click_links_table(&conn)?;
+    conn.execute("DELETE FROM one_click_links WHERE link = ?1", params![link])?;
+    Ok(())
+}
+
+pub fn set_one_click_link_task(paths: &PortablePaths, link: &str, task_id: Option<u64>) -> Result<()> {
+    let conn = open_history_db(paths)?;
+    ensure_one_click_links_table(&conn)?;
+    conn.execute(
+        "UPDATE one_click_links SET task_id = ?2 WHERE link = ?1",
+        params![link, task_id.and_then(|id| i64::try_from(id).ok())],
+    )?;
+    Ok(())
+}
+
+pub fn saved_language(paths: &PortablePaths) -> AppLanguage {
+    #[derive(Deserialize)]
+    struct SavedLanguage {
+        #[serde(default)]
+        language: AppLanguage,
+    }
+    let state_read_path = paths.state_source.as_ref().unwrap_or(&paths.state_archive);
+    match fs::read_to_string(state_read_path) {
+        Ok(raw) => toml::from_str::<SavedLanguage>(&raw)
+            .map(|saved| saved.language)
+            .unwrap_or_default(),
+        Err(_) => AppLanguage::detect_system_supported().unwrap_or_default(),
+    }
 }
 
 fn open_history_db(paths: &PortablePaths) -> Result<Connection> {

@@ -1894,6 +1894,11 @@ impl HestiaApp {
                         .classify_answers
                         .insert(key, FrameworkClassifyAnswer { file_type, name });
                 }
+                FrameworkEvent::ReplacementAnswered {
+                    page_id,
+                    file_id,
+                    answer,
+                } => self.one_click_replacement_answered(page_id, file_id, answer),
                 FrameworkEvent::QuietFetched {
                     mod_id,
                     page_id,

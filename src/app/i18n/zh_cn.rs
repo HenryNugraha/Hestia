@@ -1047,4 +1047,23 @@ const ZH_CN: [&str; TEXT_KEY_COUNT] = [
     "发现了此框架的另一份副本，Hestia 无法判断它是否比你的更新。点击以决定。", // FrameworkUndecidedTooltip
     "等待游戏关闭", // TasksWaitingForGameToClose
     "立即安装", // TasksInstallNow
+
+    // 1-click install
+    "来自 GameBanana 的模组", // OneClickTaskTitle
+    "这不是 GameBanana 一键安装链接，Hestia 无法从中安装。", // OneClickBadLink
+    "Hestia 已经打开，但没有响应。", // OneClickNoReply
+    "已打开的是另一个文件夹中的 Hestia（{path}），因此链接没有交给它。", // OneClickOtherProgram
+    "已打开的 Hestia 是旧版本。请重启它以使用一键安装。", // OneClickOlderHestia
+    "已打开的 Hestia 未接受此链接。", // OneClickRefused
+    "Hestia 下次启动时会提示你安装它。", // OneClickOfferedNextStart
+    "{name} 适用于 Hestia 不支持的游戏。", // OneClickUnsupportedGame
+    "{name} 已安装。", // OneClickAlreadyInstalled
+    "尚未安装", // OneClickNotInstalledYet
+    "无法连接到 GameBanana，因此一键安装未开始，已在任务列表中等待。", // OneClickUnreachable
+    "你点击的模组已不在 GameBanana 上。", // OneClickPageGone
+    "你点击的文件在 GameBanana 上已不可下载。请选择要安装的文件。", // OneClickFileUnavailable
+    "一键安装时：", // SettingsOneClickArrival
+    "将 Hestia 置于前台", // SettingsOneClickArrivalFront
+    "保持 Hestia 原样", // SettingsOneClickArrivalStay
+    "在 Hestia 已打开时使用 GameBanana 的一键安装，Hestia 会切换到前台，或保持原样。无论哪种，Hestia 都会立即处理该模组。", // SettingsOneClickArrivalTooltip
 ];

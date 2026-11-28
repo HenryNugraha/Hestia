@@ -1047,4 +1047,23 @@ const EN_US: [&str; TEXT_KEY_COUNT] = [
     "Another copy of this framework was found, and Hestia can’t tell whether it is newer than yours. Click to decide.", // FrameworkUndecidedTooltip
     "Waiting for the game to close", // TasksWaitingForGameToClose
     "Install now", // TasksInstallNow
+
+    // 1-click install
+    "Mod from GameBanana", // OneClickTaskTitle
+    "This isn't a GameBanana 1-click link, so Hestia can't install from it.", // OneClickBadLink
+    "Hestia is already open but didn't respond.", // OneClickNoReply
+    "A Hestia from a different folder is open ({path}), so the link wasn't passed to it.", // OneClickOtherProgram
+    "The open Hestia is an older version. Restart it to use 1-click install.", // OneClickOlderHestia
+    "The open Hestia didn't accept this link.", // OneClickRefused
+    "Hestia will offer to install it the next time it starts.", // OneClickOfferedNextStart
+    "{name} is for a game Hestia doesn't support.", // OneClickUnsupportedGame
+    "{name} is already installed.", // OneClickAlreadyInstalled
+    "Not installed yet", // OneClickNotInstalledYet
+    "Couldn't reach GameBanana, so the 1-click install didn't start. It's waiting in Tasks.", // OneClickUnreachable
+    "The mod you clicked is no longer on GameBanana.", // OneClickPageGone
+    "The file you clicked is no longer available on GameBanana. Pick the one to install.", // OneClickFileUnavailable
+    "On 1-click install:", // SettingsOneClickArrival
+    "Bring Hestia to Front", // SettingsOneClickArrivalFront
+    "Keep Hestia Where It Is", // SettingsOneClickArrivalStay
+    "When you use 1-click install on GameBanana while Hestia is open, Hestia either comes to the front or stays where it is. Either way, it starts on the mod right away.", // SettingsOneClickArrivalTooltip
 ];

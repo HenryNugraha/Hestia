@@ -34,6 +34,10 @@ enum FrameworkRequest {
         page_id: u64,
         names: Vec<String>,
     },
+    AskReplacement {
+        page_id: u64,
+        file_id: u64,
+    },
 }
 
 enum FrameworkNewerAnswer {
@@ -73,6 +77,11 @@ enum FrameworkEvent {
         page_id: u64,
         names: Vec<String>,
         found: Option<Vec<(String, gamebanana::ModFile)>>,
+    },
+    ReplacementAnswered {
+        page_id: u64,
+        file_id: u64,
+        answer: Option<Box<thalia::UpdateMatchResponse>>,
     },
 }
 
@@ -132,6 +141,22 @@ fn spawn_framework_worker(
                             .ok()
                             .map(Box::new);
                         let _ = tx.send(FrameworkEvent::Classified {
+                            page_id,
+                            file_id,
+                            answer,
+                        });
+                    });
+                }
+                FrameworkRequest::AskReplacement { page_id, file_id } => {
+                    let services = runtime_services.clone();
+                    let thalia_lane = Arc::clone(&thalia_lane);
+                    tokio::spawn(async move {
+                        let _lane = thalia_lane.acquire().await.ok();
+                        let answer = framework_thalia_answer(&services, page_id, file_id, None)
+                            .await
+                            .ok()
+                            .map(Box::new);
+                        let _ = tx.send(FrameworkEvent::ReplacementAnswered {
                             page_id,
                             file_id,
                             answer,
@@ -476,7 +501,7 @@ async fn framework_file_listings(
     listings
 }
 
-fn framework_page_no_longer_exists(err: &anyhow::Error) -> bool {
+fn gamebanana_page_no_longer_exists(err: &anyhow::Error) -> bool {
     err.chain()
         .filter_map(|cause| cause.downcast_ref::<reqwest::Error>())
         .any(|cause| {

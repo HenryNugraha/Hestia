@@ -730,6 +730,7 @@ impl HestiaApp {
             visible_gif_texture_keys: HashSet::new(),
             last_visible_gif_texture_keys: HashSet::new(),
             pending_events: PendingEventsFlags::default(),
+            one_click: OneClickState::new(OneClickStartup::default()),
         };
         Self::cleanup_runtime_temp_downloads_best_effort();
         importing::bundle::remove_stale_bundle_dirs();
@@ -979,6 +980,7 @@ impl HestiaApp {
         }
         self.save_state();
         crate::integrations::xxmi_persist::release_synthetic_keys_for_shutdown();
+        self.one_click.shut_down();
         if let Ok(exe) = std::env::current_exe() {
             let _ = std::process::Command::new(exe)
                 .arg("--after-proxy-restart")
@@ -998,6 +1000,7 @@ impl HestiaApp {
         self.save_state();
         match launch_self_elevated("--after-elevated-restart") {
             Ok(()) => {
+                self.one_click.shut_down();
                 crate::integrations::xxmi_persist::release_synthetic_keys_for_shutdown();
                 std::process::exit(0)
             }

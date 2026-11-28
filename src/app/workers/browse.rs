@@ -196,12 +196,13 @@ fn spawn_browse_worker(
                         )
                         .await
                         {
-                            Ok((profile, used_cache_fallback, profile_cached_at)) => {
-                                if used_cache_fallback {
+                            Ok((profile, cache_fallback, profile_cached_at)) => {
+                                if let Some(fallback) = cache_fallback {
                                     let _ = detail_tx.send(BrowseEvent::DetailWarning {
                                         _nonce: nonce,
                                         mod_id,
                                         warning: "Connection failed".to_string(),
+                                        page_gone: fallback == CacheFallback::PageGone,
                                     });
                                 }
                                 let _ = detail_tx.send(BrowseEvent::DetailLoaded {
@@ -217,6 +218,7 @@ fn spawn_browse_worker(
                                     _nonce: nonce,
                                     mod_id,
                                     error: format!("{err:#}"),
+                                    page_gone: gamebanana_page_no_longer_exists(&err),
                                 });
                             }
                         }
@@ -402,7 +404,7 @@ mod browse_worker_tests {
             state_source: None,
             history_db: std::env::temp_dir().join("hestia-profile-cache-test-history"),
         };
-        let (_, used_cache_fallback, profile_cached_at) = load_profile_with_cache(
+        let (_, cache_fallback, profile_cached_at) = load_profile_with_cache(
             &portable,
             &client,
             728107,
@@ -415,7 +417,7 @@ mod browse_worker_tests {
         .await
         .expect("cached profile should load without a network request");
 
-        assert!(!used_cache_fallback);
+        assert_eq!(cache_fallback, None);
         assert_eq!(profile_cached_at, None);
     }
 
@@ -650,6 +652,12 @@ fn carry_over_file_listings(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CacheFallback {
+    Unreachable,
+    PageGone,
+}
+
 async fn load_profile_with_cache(
     portable: &PortablePaths,
     client: &ClientWithMiddleware,
@@ -659,19 +667,23 @@ async fn load_profile_with_cache(
     include_update_history: bool,
     cache_key: &str,
     cached_profile_json: Option<&str>,
-) -> Result<(gamebanana::ProfileResponse, bool, Option<DateTime<Utc>>)> {
+) -> Result<(
+    gamebanana::ProfileResponse,
+    Option<CacheFallback>,
+    Option<DateTime<Utc>>,
+)> {
     if !force_refresh {
         if let Some(raw) = cached_profile_json {
             if let Ok(mut profile) = serde_json::from_str::<gamebanana::ProfileResponse>(raw) {
                 attach_cached_file_listings(portable, &mut profile).await;
-                return Ok((profile, false, None));
+                return Ok((profile, None, None));
             }
         }
         if let Some(cached) = cache_get_blocking(portable.clone(), cache_key.to_string()).await? {
             if let Ok(mut profile) = serde_json::from_slice::<gamebanana::ProfileResponse>(&cached)
             {
                 attach_cached_file_listings(portable, &mut profile).await;
-                return Ok((profile, false, None));
+                return Ok((profile, None, None));
             }
         }
     }
@@ -686,12 +698,17 @@ async fn load_profile_with_cache(
             if let Ok(bytes) = serde_json::to_vec(&profile) {
                 cache_put_blocking_detached(portable, cache_key, "browse-json", bytes, 0);
             }
-            Ok((profile, false, Some(Utc::now())))
+            Ok((profile, None, Some(Utc::now())))
         }
         Err(err) if force_refresh => {
+            let fallback = if gamebanana_page_no_longer_exists(&err) {
+                CacheFallback::PageGone
+            } else {
+                CacheFallback::Unreachable
+            };
             if let Some(mut profile) = cached_detail_profile(cached_profile_json, mod_id) {
                 attach_cached_file_listings(portable, &mut profile).await;
-                return Ok((profile, true, None));
+                return Ok((profile, Some(fallback), None));
             }
             if let Some(cached) = cache_get_blocking(portable.clone(), cache_key.to_string()).await?
             {
@@ -699,7 +716,7 @@ async fn load_profile_with_cache(
                     serde_json::from_slice::<gamebanana::ProfileResponse>(&cached)
                 {
                     attach_cached_file_listings(portable, &mut profile).await;
-                    return Ok((profile, true, None));
+                    return Ok((profile, Some(fallback), None));
                 }
             }
             Err(err)

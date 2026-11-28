@@ -140,7 +140,7 @@ impl HestiaApp {
 
     fn add_install_task(&mut self, job: &InstallJob) {
         let now = Utc::now();
-        let game_id = self.selected_game().map(|game| game.definition.id.clone());
+        let game_id = Some(job.game_id.clone());
         let total_size = match &job.source {
             ImportSource::Archive(path) => importing::archive_source_total_size(path),
             _ => None,
@@ -653,10 +653,13 @@ impl HestiaApp {
                     INDETERMINATE_BAR_TRACK,
                 );
 
-                let waits_for_game =
-                    task.status == TaskStatus::Queued && self.task_waits_for_game(task.id);
-                let offers_install_now =
-                    waits_for_game && self.waiting_task_can_install_now(task);
+                let one_click_offer =
+                    task.status == TaskStatus::Queued && self.one_click_offer_waiting(task.id);
+                let waits_for_game = task.status == TaskStatus::Queued
+                    && !one_click_offer
+                    && self.task_waits_for_game(task.id);
+                let offers_install_now = one_click_offer
+                    || (waits_for_game && self.waiting_task_can_install_now(task));
                 let text_left;
                 let mut text_right = String::new();
                 let mut ratio = 0.0;
@@ -696,6 +699,9 @@ impl HestiaApp {
                     }
                 } else {
                     text_left = match task.status {
+                        TaskStatus::Queued if one_click_offer => {
+                            text.one_click_not_installed_yet().to_string()
+                        }
                         TaskStatus::Queued if waits_for_game => {
                             text.task_waiting_for_game_to_close().to_string()
                         }
@@ -720,7 +726,7 @@ impl HestiaApp {
                         Color32::from_rgb(60, 140, 200),
                     );
                     request_animation_repaint(ui.ctx());
-                } else if !waits_for_game {
+                } else if !waits_for_game && !one_click_offer {
                     paint_indeterminate_bar(ui, rect);
                 }
 
@@ -754,7 +760,11 @@ impl HestiaApp {
                         egui::Stroke::new(1.0, text_color),
                     );
                     if response.clicked() {
-                        self.install_waiting_task_now(task.id);
+                        if one_click_offer {
+                            self.install_one_click_offer_now(task.id);
+                        } else {
+                            self.install_waiting_task_now(task.id);
+                        }
                     }
                 } else {
                     ui.painter().text(
@@ -770,6 +780,9 @@ impl HestiaApp {
     }
 
     fn cancel_task(&mut self, job_id: u64) {
+        if self.cancel_one_click_task(job_id) {
+            return;
+        }
         if self.cancel_app_update_task(job_id) {
             return;
         }

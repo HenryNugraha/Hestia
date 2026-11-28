@@ -10,6 +10,7 @@ mod overlay_protocol;
 mod persistence;
 #[cfg(feature = "profile")]
 mod profiler;
+mod protocol;
 mod renderer;
 
 use anyhow::Context;
@@ -40,7 +41,9 @@ fn main() -> anyhow::Result<()> {
             .parse()
             .expect("valid log filter"),
     );
-    let live_overlay = std::env::args_os().any(|arg| arg == overlay_protocol::OVERLAY_ARG);
+    let browser_link = protocol::browser_link_argument();
+    let live_overlay = browser_link.is_none()
+        && std::env::args_os().any(|arg| arg == overlay_protocol::OVERLAY_ARG);
     if live_overlay {
         let _ = fmt()
             .with_env_filter(log_filter)
@@ -53,14 +56,16 @@ fn main() -> anyhow::Result<()> {
     #[cfg(feature = "profile")]
     profiler::init();
 
-    if manifest_cli::try_run()? {
-        return Ok(());
-    }
-    if std::env::args_os().any(|arg| arg == "--overlay-preview") {
-        return overlay_preview::run();
-    }
-    if live_overlay {
-        return overlay_preview::run_live();
+    if browser_link.is_none() {
+        if manifest_cli::try_run()? {
+            return Ok(());
+        }
+        if std::env::args_os().any(|arg| arg == "--overlay-preview") {
+            return overlay_preview::run();
+        }
+        if live_overlay {
+            return overlay_preview::run_live();
+        }
     }
     {
         let default_hook = std::panic::take_hook();
@@ -71,13 +76,20 @@ fn main() -> anyhow::Result<()> {
             default_hook(info);
         }));
     }
-    let after_update_launch = std::env::args_os().any(|arg| arg == "--after-update");
-    let after_proxy_restart = std::env::args_os().any(|arg| arg == "--after-proxy-restart");
-    let after_elevated_restart = std::env::args_os().any(|arg| arg == "--after-elevated-restart");
-    let skip_instance_guard = after_update_launch || after_proxy_restart || after_elevated_restart;
+    let restarted = browser_link.is_none()
+        && std::env::args_os().any(|arg| {
+            arg == "--after-update"
+                || arg == "--after-proxy-restart"
+                || arg == "--after-elevated-restart"
+        });
+    let Some(open_hestia) = become_the_open_hestia(browser_link.as_deref(), restarted)? else {
+        return Ok(());
+    };
 
     let mut launch_args = std::env::args_os();
-    let portable = if launch_args.any(|arg| arg == "--restore-from-overlay") {
+    let portable = if browser_link.is_none()
+        && launch_args.any(|arg| arg == "--restore-from-overlay")
+    {
         let state_path =
             std::path::PathBuf::from(launch_args.next().context("missing overlay profile path")?)
                 .canonicalize()
@@ -92,21 +104,39 @@ fn main() -> anyhow::Result<()> {
         persistence::PortablePaths::discover().context("failed to discover portable paths")?
     };
     portable.ensure_layout()?;
+    if let Some(link) = &open_hestia.link {
+        remember_link(&portable, link);
+    }
 
     let state =
         persistence::load_app_state(&portable).context("failed to load portable app state")?;
     let mut state = state;
-    if app::apply_staged_app_update_before_gui(&portable, &mut state).unwrap_or(false) {
+    if app::apply_staged_app_update_before_gui(&portable, &mut state, open_hestia.link.as_ref())
+        .unwrap_or(false)
+    {
         return Ok(());
     }
-    let _single_instance_guard = if skip_instance_guard {
-        None
-    } else {
-        acquire_single_instance_guard()?
+    if !cfg!(debug_assertions)
+        && let Err(err) = protocol::register_link_handler()
+    {
+        tracing::warn!("1-click: could not register the hestia: link: {err:#}");
+    }
+    let one_click_inbox = std::sync::Arc::new(protocol::OneClickInbox::default());
+    if let Some(link) = open_hestia.link {
+        one_click_inbox.push(link);
+    }
+    let remember_paths = portable.clone();
+    let one_click_listener = protocol::OneClickListener::start(
+        std::sync::Arc::clone(&one_click_inbox),
+        Box::new(move |link| {
+            remember_link(&remember_paths, link);
+        }),
+        Box::new(app::wake_ui),
+    );
+    let one_click = app::OneClickStartup {
+        inbox: one_click_inbox,
+        listener: one_click_listener,
     };
-    if _single_instance_guard.is_none() && !skip_instance_guard {
-        return Ok(());
-    }
     let feedback_survey_changed = state.prepare_feedback_survey_on_launch(model::feedback_survey());
     if state.show_whats_new
         || state.show_feedback_survey
@@ -203,30 +233,98 @@ fn main() -> anyhow::Result<()> {
                 startup_path_scan_due,
                 auto_renderer_label,
                 renderer_boot_unconfirmed,
-            )))
+            )
+            .with_one_click(one_click)))
         }),
     )
     .map_err(|err| anyhow::anyhow!(err.to_string()))
 }
 
-#[cfg(windows)]
-fn acquire_single_instance_guard() -> anyhow::Result<Option<windows::Win32::Foundation::HANDLE>> {
-    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
-    use windows::Win32::System::Threading::CreateMutexW;
-    use windows::core::w;
+struct OpenHestia {
+    _lock: Option<protocol::InstanceLock>,
+    link: Option<protocol::OneClickLink>,
+}
 
-    let handle =
-        unsafe { CreateMutexW(None, true, w!("Local\\Hestia-Mod-Manager-Single-Instance")) }
-            .context("failed to create single-instance mutex")?;
-    let last_error = unsafe { GetLastError() };
-    if last_error == ERROR_ALREADY_EXISTS {
-        Ok(None)
-    } else {
-        Ok(Some(handle))
+fn become_the_open_hestia(
+    browser_link: Option<&str>,
+    restarted: bool,
+) -> anyhow::Result<Option<OpenHestia>> {
+    if restarted {
+        return Ok(Some(OpenHestia {
+            _lock: protocol::InstanceLock::join_after_restart(),
+            link: protocol::carried_link_argument(),
+        }));
+    }
+    let link = match browser_link.map(protocol::OneClickLink::parse) {
+        Some(None) => {
+            let portable = persistence::PortablePaths::discover().ok();
+            protocol::show_message(startup_text(portable.as_ref()).one_click_bad_link());
+            return Ok(None);
+        }
+        parsed => parsed.flatten(),
+    };
+    match protocol::InstanceLock::acquire()? {
+        protocol::LockAttempt::Acquired(lock) => Ok(Some(OpenHestia {
+            _lock: Some(lock),
+            link,
+        })),
+        protocol::LockAttempt::HeldElsewhere => {
+            let Some(link) = link else {
+                return Ok(None);
+            };
+            match protocol::hand_off(&link) {
+                protocol::HandOff::Delivered => Ok(None),
+                protocol::HandOff::TakeOver(lock) => Ok(Some(OpenHestia {
+                    _lock: Some(lock),
+                    link: Some(link),
+                })),
+                protocol::HandOff::Failed(failure) => {
+                    remember_for_next_start(&link, &failure);
+                    Ok(None)
+                }
+            }
+        }
     }
 }
 
-#[cfg(not(windows))]
-fn acquire_single_instance_guard() -> anyhow::Result<Option<()>> {
-    Ok(Some(()))
+fn remember_link(portable: &persistence::PortablePaths, link: &protocol::OneClickLink) -> bool {
+    match persistence::remember_one_click_link(portable, &link.canonical()) {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!("1-click: could not remember {}: {err:#}", link.canonical());
+            false
+        }
+    }
+}
+
+fn remember_for_next_start(link: &protocol::OneClickLink, failure: &protocol::HandOffFailure) {
+    let portable = persistence::PortablePaths::discover().ok();
+    let text = startup_text(portable.as_ref());
+    let remembered = portable
+        .as_ref()
+        .is_some_and(|portable| remember_link(portable, link));
+    let reason = match failure {
+        protocol::HandOffFailure::NoReply => text.one_click_no_reply().to_string(),
+        protocol::HandOffFailure::OtherProgram(path) => {
+            text.one_click_other_program(&path.display().to_string())
+        }
+        protocol::HandOffFailure::OlderHestia => text.one_click_older_hestia().to_string(),
+        protocol::HandOffFailure::Refused => text.one_click_refused().to_string(),
+    };
+    tracing::warn!("1-click: {} was not handed over: {failure:?}", link.canonical());
+    if remembered {
+        protocol::show_message(&format!(
+            "{reason}\n\n{}",
+            text.one_click_offered_next_start()
+        ));
+    } else {
+        protocol::show_message(&reason);
+    }
+}
+
+fn startup_text(portable: Option<&persistence::PortablePaths>) -> app::TextCatalog {
+    app::TextCatalog::new(portable.map_or_else(
+        || model::AppLanguage::detect_system_supported().unwrap_or_default(),
+        persistence::saved_language,
+    ))
 }

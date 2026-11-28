@@ -155,6 +155,8 @@ pub struct StaticPreferences {
     #[serde(default)]
     pub tool_launch_behavior: LaunchBehavior,
     #[serde(default)]
+    pub one_click_arrival: OneClickArrival,
+    #[serde(default)]
     pub after_install_behavior: AfterInstallBehavior,
     #[serde(default)]
     pub mod_install_state: ModInstallState,
@@ -284,6 +286,7 @@ impl Default for StaticPreferences {
             language: AppLanguage::detect_system_supported().unwrap_or_default(),
             launch_behavior: LaunchBehavior::default(),
             tool_launch_behavior: LaunchBehavior::default(),
+            one_click_arrival: OneClickArrival::default(),
             after_install_behavior: AfterInstallBehavior::default(),
             mod_install_state: ModInstallState::default(),
             unsafe_content_mode: UnsafeContentMode::default(),
@@ -1961,6 +1964,13 @@ impl Default for LaunchBehavior {
     fn default() -> Self {
         Self::DoNothing
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum OneClickArrival {
+    #[default]
+    BringToFront,
+    StayWhereItIs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3775,6 +3785,17 @@ mod install_state_tests {
             .remove("mod_install_state");
         let parsed: StaticPreferences = serde_json::from_value(value).unwrap();
         assert_eq!(parsed.mod_install_state, ModInstallState::Auto);
+    }
+
+    #[test]
+    fn older_saves_bring_hestia_forward_on_one_click() {
+        let mut value = serde_json::to_value(StaticPreferences::default()).unwrap();
+        value
+            .as_object_mut()
+            .expect("preferences serialize as object")
+            .remove("one_click_arrival");
+        let parsed: StaticPreferences = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.one_click_arrival, OneClickArrival::BringToFront);
     }
 
     #[test]

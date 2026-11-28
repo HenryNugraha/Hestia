@@ -314,6 +314,7 @@ impl HestiaApp {
                 self.state.staged_app_update = None;
                 self.save_state();
                 crate::integrations::xxmi_persist::release_synthetic_keys_for_shutdown();
+                self.one_click.shut_down();
                 if let Ok(exe) = std::env::current_exe() {
                     let _ = std::process::Command::new(exe)
                         .arg("--after-update")
@@ -342,6 +343,7 @@ impl HestiaApp {
     fn has_active_mod_tasks(&self) -> bool {
         self.state.tasks.iter().any(|task| {
             task.id != self.app_update_task_id.unwrap_or(u64::MAX)
+                && !self.one_click_offer_waiting(task.id)
                 && matches!(
                     task.status,
                     TaskStatus::Queued
@@ -366,6 +368,7 @@ impl HestiaApp {
 pub(crate) fn apply_staged_app_update_before_gui(
     portable: &PortablePaths,
     state: &mut AppState,
+    one_click_link: Option<&crate::protocol::OneClickLink>,
 ) -> anyhow::Result<bool> {
     let Some(staged) = state.staged_app_update.clone() else {
         return Ok(false);
@@ -401,9 +404,12 @@ pub(crate) fn apply_staged_app_update_before_gui(
             state.staged_app_update = None;
             let _ = persistence::save_app_state(portable, state);
             if let Ok(exe) = std::env::current_exe() {
-                let _ = std::process::Command::new(exe)
-                    .arg("--after-update")
-                    .spawn();
+                let mut command = std::process::Command::new(exe);
+                command.arg("--after-update");
+                if let Some(link) = one_click_link {
+                    command.arg(link.canonical());
+                }
+                let _ = command.spawn();
             }
             Ok(true)
         }

@@ -984,6 +984,7 @@ impl HestiaApp {
                         && !self.install_queue.iter().any(|j| j.id == task.id)
                         && !self.install_inflight.contains_key(&task.id)
                         && !self.task_waits_for_game(task.id)
+                        && !self.one_click_owns_task(task.id)
                 });
 
                 let render_section_label = |ui: &mut Ui, label: &str| {
@@ -1095,8 +1096,14 @@ impl HestiaApp {
                 );
             }
             TasksLayout::Tabbed => {
-                let download_count =
-                    self.browse_download_queue.len() + self.browse_download_inflight.len();
+                let download_count = self.browse_download_queue.len()
+                    + self.browse_download_inflight.len()
+                    + self
+                        .state
+                        .tasks
+                        .iter()
+                        .filter(|task| self.one_click_owns_task(task.id))
+                        .count();
                 let install_count = self
                     .state
                     .tasks
@@ -1172,6 +1179,7 @@ impl HestiaApp {
                                     .iter()
                                     .any(|j| j.task_id == task.id)
                                     || self.browse_download_inflight.contains_key(&task.id)
+                                    || self.one_click_owns_task(task.id)
                             }),
                             TasksTab::Installs => self.sorted_tasks(|task| {
                                 self.install_queue.iter().any(|j| j.id == task.id)
@@ -1187,6 +1195,7 @@ impl HestiaApp {
                                     && !self.install_queue.iter().any(|j| j.id == task.id)
                                     && !self.install_inflight.contains_key(&task.id)
                                     && !self.task_waits_for_game(task.id)
+                                    && !self.one_click_owns_task(task.id)
                                     && task.status != TaskStatus::Failed
                             }),
                             TasksTab::Failed => {
@@ -3013,7 +3022,11 @@ impl HestiaApp {
                         let behavior_left_column_needed = |ui: &Ui| {
                             settings_column_width(
                                 ui,
-                                &[text.new_mod_install_state(), text.when_launching_game()],
+                                &[
+                                    text.new_mod_install_state(),
+                                    text.when_launching_game(),
+                                    text.on_one_click_install(),
+                                ],
                                 &[
                                     text.mod_install_state(ModInstallState::Enabled),
                                     text.mod_install_state(ModInstallState::Disabled),
@@ -3024,6 +3037,8 @@ impl HestiaApp {
                                     text.launch_behavior(LaunchBehavior::DoNothing),
                                     text.launch_behavior(LaunchBehavior::Minimize),
                                     text.launch_behavior(LaunchBehavior::Exit),
+                                    text.one_click_arrival(OneClickArrival::BringToFront),
+                                    text.one_click_arrival(OneClickArrival::StayWhereItIs),
                                 ],
                             )
                         };
@@ -3048,6 +3063,7 @@ impl HestiaApp {
                             let tool_launch_behavior = self.state.static_prefs.tool_launch_behavior;
                             let after_install = self.state.static_prefs.after_install_behavior;
                             let mod_install_state = self.state.static_prefs.mod_install_state;
+                            let one_click_arrival = self.state.static_prefs.one_click_arrival;
                             let left_column_needed = behavior_left_column_needed(ui);
                             let right_column_needed = behavior_right_column_needed(ui);
                             let left_column_width =
@@ -3082,6 +3098,21 @@ impl HestiaApp {
                                                     ui.selectable_value(&mut self.state.static_prefs.launch_behavior, LaunchBehavior::Minimize, text.launch_behavior(LaunchBehavior::Minimize));
                                                     ui.selectable_value(&mut self.state.static_prefs.launch_behavior, LaunchBehavior::Exit, text.launch_behavior(LaunchBehavior::Exit));
                                                 });
+                                        },
+                                    );
+                                    ui.add_space(8.0);
+                                    setting_block(
+                                        ui,
+                                        text.on_one_click_install(),
+                                        &mut |ui| {
+                                            egui::ComboBox::from_id_salt("one_click_arrival")
+                                                .selected_text(text.one_click_arrival(self.state.static_prefs.one_click_arrival))
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(&mut self.state.static_prefs.one_click_arrival, OneClickArrival::BringToFront, text.one_click_arrival(OneClickArrival::BringToFront));
+                                                    ui.selectable_value(&mut self.state.static_prefs.one_click_arrival, OneClickArrival::StayWhereItIs, text.one_click_arrival(OneClickArrival::StayWhereItIs));
+                                                })
+                                                .response
+                                                .on_hover_text(text.one_click_arrival_tooltip());
                                         },
                                     );
                                 });
@@ -3125,6 +3156,9 @@ impl HestiaApp {
                                 should_save = true;
                             }
                             if self.state.static_prefs.mod_install_state != mod_install_state {
+                                should_save = true;
+                            }
+                            if self.state.static_prefs.one_click_arrival != one_click_arrival {
                                 should_save = true;
                             }
                             ui.add_space(1.0);

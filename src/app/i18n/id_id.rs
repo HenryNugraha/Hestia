@@ -1047,4 +1047,23 @@ const ID_ID: [&str; TEXT_KEY_COUNT] = [
     "Ada salinan lain dari framework ini, dan Hestia tidak tahu apakah itu lebih baru dari punyamu. Klik untuk memutuskan.", // FrameworkUndecidedTooltip
     "Menunggu game ditutup", // TasksWaitingForGameToClose
     "Pasang sekarang", // TasksInstallNow
+
+    // 1-click install
+    "Mod dari GameBanana", // OneClickTaskTitle
+    "Ini bukan tautan 1-klik GameBanana, jadi Hestia tidak bisa memasang darinya.", // OneClickBadLink
+    "Hestia sudah terbuka tetapi tidak merespons.", // OneClickNoReply
+    "Hestia dari folder lain sedang terbuka ({path}), jadi tautannya tidak diteruskan ke sana.", // OneClickOtherProgram
+    "Hestia yang terbuka adalah versi lama. Mulai ulang Hestia untuk memakai instal 1-klik.", // OneClickOlderHestia
+    "Hestia yang terbuka tidak menerima tautan ini.", // OneClickRefused
+    "Hestia akan menawarkan untuk memasangnya saat dibuka lagi.", // OneClickOfferedNextStart
+    "{name} untuk game yang tidak didukung Hestia.", // OneClickUnsupportedGame
+    "{name} sudah terpasang.", // OneClickAlreadyInstalled
+    "Belum dipasang", // OneClickNotInstalledYet
+    "Tidak bisa terhubung ke GameBanana, jadi instal 1-klik belum dimulai. Masih menunggu di Unduhan.", // OneClickUnreachable
+    "Mod yang kamu klik sudah tidak ada di GameBanana.", // OneClickPageGone
+    "File yang kamu klik sudah tidak tersedia di GameBanana. Pilih file yang mau dipasang.", // OneClickFileUnavailable
+    "Saat instal 1-klik:", // SettingsOneClickArrival
+    "Bawa Hestia ke depan", // SettingsOneClickArrivalFront
+    "Biarkan Hestia di tempatnya", // SettingsOneClickArrivalStay
+    "Saat kamu memakai instal 1-klik di GameBanana sementara Hestia terbuka, Hestia akan muncul di depan atau tetap di tempatnya. Apa pun pilihannya, Hestia langsung memproses mod itu.", // SettingsOneClickArrivalTooltip
 ];
