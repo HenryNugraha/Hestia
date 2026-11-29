@@ -384,6 +384,81 @@ run = CommandListNavigate
     }
 
     #[test]
+    fn an_on_off_key_lists_its_starting_setting_before_its_own() {
+        let rows = rows_from(
+            "\
+[Constants]
+global persist $jacket = 0
+global $glow = 2
+global $same = 1
+global $open = 0
+[KeyToggleJacket]
+key = j
+type = toggle
+$jacket = 1
+[KeyGlow]
+key = g
+type = toggle
+$glow = 1
+[KeyUndeclared]
+key = u
+type = toggle
+$undeclared = 1
+[KeySame]
+key = s
+type = toggle
+$same = 1
+[KeyCloseMenu]
+key = VK_ESCAPE
+$open = 0
+",
+        );
+        let values = |var: &str| {
+            rows.iter()
+                .find(|row| row.var_name.as_deref() == Some(var))
+                .unwrap()
+                .values
+                .clone()
+        };
+        assert_eq!(values("jacket"), ["0", "1"]);
+        assert_eq!(values("glow"), ["2", "1"]);
+        assert_eq!(values("undeclared"), ["0", "1"]);
+        assert_eq!(values("same"), ["1"]);
+        assert_eq!(values("open"), ["0"]);
+    }
+
+    #[test]
+    fn every_key_press_while_the_game_runs_presses_at_least_once() {
+        let rows = rows_from(
+            "\
+[KeyToggleJacket]
+key = j
+type = toggle
+$jacket = 1
+[KeyCloseMenu]
+key = VK_ESCAPE
+$open = 0
+",
+        );
+        for row in &rows {
+            let next = next_hotkey_value(row, None).unwrap();
+            assert_eq!(
+                HestiaApp::action_hotkey_cycle_steps(&row.values, None, &next),
+                Some(1)
+            );
+        }
+
+        let one = ["0".to_string()];
+        let on_off = ["0".to_string(), "1".to_string()];
+        let steps = |values: &[String], current, target| {
+            HestiaApp::action_hotkey_cycle_steps(values, Some(current), target)
+        };
+        assert_eq!(steps(&one, "0", "0"), Some(1));
+        assert_eq!(steps(&on_off, "1", "0"), Some(1));
+        assert_eq!(steps(&on_off, "1", "1"), Some(0));
+    }
+
+    #[test]
     fn rows_sharing_a_key_wait_on_the_toggle_their_condition_checks() {
         let ini = "\
 [Constants]

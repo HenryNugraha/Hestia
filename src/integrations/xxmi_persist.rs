@@ -3025,6 +3025,17 @@ fn send_keyboard_input(vk: u16, key_up: bool, label: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
+pub(crate) fn key_message_hestia_sent(message: *const std::ffi::c_void) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMessageExtraInfo, MSG, WM_KEYFIRST, WM_KEYLAST,
+    };
+
+    let message = unsafe { &*message.cast::<MSG>() };
+    (WM_KEYFIRST..=WM_KEYLAST).contains(&message.message)
+        && unsafe { GetMessageExtraInfo() }.0 as usize == crate::overlay_protocol::HESTIA_INPUT_MARK
+}
+
+#[cfg(windows)]
 #[must_use = "dropping a HeldKey releases it immediately"]
 struct HeldKey {
     vk: u16,

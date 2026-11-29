@@ -217,6 +217,11 @@ fn main() -> anyhow::Result<()> {
             wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(wgpu_setup),
             ..Default::default()
         },
+        #[cfg(windows)]
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::windows::EventLoopBuilderExtWindows;
+            builder.with_msg_hook(integrations::xxmi_persist::key_message_hestia_sent);
+        })),
         ..Default::default()
     };
 

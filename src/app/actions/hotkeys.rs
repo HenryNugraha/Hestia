@@ -485,6 +485,9 @@ impl HestiaApp {
         let target_index = cycle_values
             .iter()
             .position(|value| value.trim().eq_ignore_ascii_case(target.trim()))?;
+        if cycle_values.len() == 1 {
+            return Some(1);
+        }
         let current_index = current
             .and_then(|current| {
                 cycle_values

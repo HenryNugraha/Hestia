@@ -13252,6 +13252,23 @@ fn hotkeys_list_rows(inis: &[ModConfigIni]) -> Vec<HotkeyListRow> {
                     stripped.to_ascii_lowercase().as_str(),
                     "menu" | "active" | "show" | "showmenu" | "ui" | "gui" | "panel"
                 );
+                let default_value = ini
+                    .constants
+                    .iter()
+                    .find(|constant| constant.name.eq_ignore_ascii_case(var_name))
+                    .and_then(|constant| constant.value.clone());
+                let mut values: Vec<String> = values
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if typ.eq_ignore_ascii_case("toggle") && values.len() == 1 {
+                    let off = default_value.clone().unwrap_or_else(|| "0".to_string());
+                    if !hotkey_values_match(&off, &values[0]) {
+                        values.insert(0, off);
+                    }
+                }
                 rows.push(HotkeyListRow {
                     show_ui,
                     is_action: false,
@@ -13260,17 +13277,8 @@ fn hotkeys_list_rows(inis: &[ModConfigIni]) -> Vec<HotkeyListRow> {
                     key: format_config_key(key),
                     label,
                     var_name: Some(var_name.to_string()),
-                    values: values
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|part| !part.is_empty())
-                        .map(str::to_string)
-                        .collect(),
-                    default_value: ini
-                        .constants
-                        .iter()
-                        .find(|constant| constant.name.eq_ignore_ascii_case(var_name))
-                        .and_then(|constant| constant.value.clone()),
+                    values,
+                    default_value,
                     conditions,
                 });
             } else if has_run {
