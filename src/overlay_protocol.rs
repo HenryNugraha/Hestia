@@ -174,6 +174,8 @@ pub(crate) enum FromOverlay {
     },
     Hotkeys {
         mod_id: String,
+        #[serde(default)]
+        opened: bool,
     },
     PressHotkey {
         id: u64,
@@ -183,6 +185,8 @@ pub(crate) enum FromOverlay {
     },
     Info {
         mod_id: String,
+        #[serde(default)]
+        opened: bool,
     },
 }
 
@@ -579,6 +583,7 @@ mod tests {
             },
             FromOverlay::Hotkeys {
                 mod_id: "mod-1".into(),
+                opened: true,
             },
             FromOverlay::PressHotkey {
                 id: 4,
@@ -588,6 +593,7 @@ mod tests {
             },
             FromOverlay::Info {
                 mod_id: "mod-1".into(),
+                opened: true,
             },
         ] {
             let line = encode(&message).unwrap();

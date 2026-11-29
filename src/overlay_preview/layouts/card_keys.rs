@@ -196,9 +196,11 @@ impl CardKeys {
             self.asked.insert(mod_id.to_owned(), self.library);
             self.requests.push(FromOverlay::Hotkeys {
                 mod_id: mod_id.to_owned(),
+                opened: false,
             });
             self.requests.push(FromOverlay::Info {
                 mod_id: mod_id.to_owned(),
+                opened: false,
             });
         }
     }
@@ -283,9 +285,16 @@ impl CardKeys {
             _ => return,
         }
         self.info.close_menu();
+        if side == Side::Keys && self.showing(mod_id) {
+            self.requests.push(FromOverlay::Hotkeys {
+                mod_id: mod_id.to_owned(),
+                opened: true,
+            });
+        }
         if side == Side::Info && self.showing_info(mod_id) {
             self.requests.push(FromOverlay::Info {
                 mod_id: mod_id.to_owned(),
+                opened: true,
             });
         }
         self.labels[CardButton::Turn(side).label_slot()].hold();
@@ -1034,8 +1043,14 @@ mod tests {
         assert_eq!(
             keys.take_requests(),
             vec![
-                FromOverlay::Hotkeys { mod_id: "a".into() },
-                FromOverlay::Info { mod_id: "a".into() },
+                FromOverlay::Hotkeys {
+                    mod_id: "a".into(),
+                    opened: false,
+                },
+                FromOverlay::Info {
+                    mod_id: "a".into(),
+                    opened: false,
+                },
             ]
         );
         keys.ask("a");
@@ -1074,7 +1089,8 @@ mod tests {
         assert_eq!(
             keys.take_requests(),
             vec![FromOverlay::Info {
-                mod_id: "some".into()
+                mod_id: "some".into(),
+                opened: true,
             }]
         );
         keys.press_selected(FLIP_SECS);
@@ -1159,6 +1175,13 @@ mod tests {
         keys.press_selected(0.0);
         assert!(keys.take_requests().is_empty(), "the front presses nothing");
         keys.toggle("some", Side::Keys, 0.0);
+        assert_eq!(
+            keys.take_requests(),
+            vec![FromOverlay::Hotkeys {
+                mod_id: "some".into(),
+                opened: true,
+            }]
+        );
         keys.select(1);
         keys.press_selected(1.0);
         keys.press_selected(1.5);
@@ -1210,6 +1233,7 @@ mod tests {
         hotkeys.hotkeys[1].unavailable = true;
         keys.receive(hotkeys);
         keys.toggle("some", Side::Keys, 0.0);
+        keys.take_requests();
         keys.select(1);
         keys.press_selected(1.0);
         assert!(keys.take_requests().is_empty());

@@ -140,8 +140,24 @@ impl HestiaApp {
         {
             return Vec::new();
         }
+        Self::mod_texts_to_translate(mod_entry)
+    }
 
+    fn mod_text_files_to_translate(mod_entry: &ModEntry) -> Vec<String> {
         let personal_note_path = xxmi::personal_note_relative_path();
+        mod_entry
+            .metadata
+            .extracted
+            .text_sources
+            .iter()
+            .filter(|source| source.path != personal_note_path)
+            .map(|source| source.content.trim())
+            .filter(|content| !content.is_empty())
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    fn mod_texts_to_translate(mod_entry: &ModEntry) -> Vec<(String, String)> {
         let mut contents = Vec::new();
         if let Some(description) = mod_entry
             .metadata
@@ -153,17 +169,7 @@ impl HestiaApp {
         {
             contents.push(description.to_string());
         }
-        contents.extend(
-            mod_entry
-                .metadata
-                .extracted
-                .text_sources
-                .iter()
-                .filter(|source| source.path != personal_note_path)
-                .map(|source| source.content.trim())
-                .filter(|content| !content.is_empty())
-                .map(ToString::to_string),
-        );
+        contents.extend(Self::mod_text_files_to_translate(mod_entry));
         let mut seen = HashSet::new();
         contents
             .into_iter()
@@ -223,16 +229,12 @@ impl HestiaApp {
             .map(String::as_str)
     }
 
-    pub(crate) fn batch_translate_strings(
-        &mut self,
-        mod_entry_id: &str,
-        strings: &[String],
-    ) -> HashMap<String, String> {
+    const BATCH_TRANSLATION_DELIM: &str = "\n∎∎∎\n";
+
+    fn translation_batches(strings: &[String]) -> Vec<&[String]> {
         const CHAR_LIMIT: usize = 11_000;
-        const DELIM: &str = "\n∎∎∎\n";
-        const SPLIT: &str = "∎∎∎";
-        let delim_len = DELIM.chars().count();
-        let mut result = HashMap::new();
+        let delim_len = Self::BATCH_TRANSLATION_DELIM.chars().count();
+        let mut batches = Vec::new();
 
         let mut start = 0;
         while start < strings.len() {
@@ -250,21 +252,65 @@ impl HestiaApp {
             if end == start {
                 end = start + 1;
             }
+            batches.push(&strings[start..end]);
+            start = end;
+        }
+        batches
+    }
 
-            let chunk = &strings[start..end];
-            let blob = chunk.join(DELIM);
-            self.request_unlinked_text_translation(mod_entry_id, blob.clone(), false);
-            if let Some(translated) = self.unlinked_translation_cached(mod_entry_id, &blob) {
-                let parts: Vec<&str> = translated.split(SPLIT).map(str::trim).collect();
-                if parts.len() == chunk.len() {
-                    for (original, part) in chunk.iter().zip(parts) {
-                        if !part.is_empty() {
-                            result.insert(original.clone(), part.to_string());
-                        }
-                    }
+    fn batch_translation_hashes(strings: &[String]) -> Vec<String> {
+        Self::translation_batches(strings)
+            .into_iter()
+            .map(|chunk| {
+                Self::unlinked_text_content_hash(&chunk.join(Self::BATCH_TRANSLATION_DELIM))
+            })
+            .collect()
+    }
+
+    fn read_batch_translation(
+        &self,
+        mod_entry_id: &str,
+        chunk: &[String],
+        blob: &str,
+        result: &mut HashMap<String, String>,
+    ) {
+        const SPLIT: &str = "∎∎∎";
+        let Some(translated) = self.unlinked_translation_cached(mod_entry_id, blob) else {
+            return;
+        };
+        let parts: Vec<&str> = translated.split(SPLIT).map(str::trim).collect();
+        if parts.len() == chunk.len() {
+            for (original, part) in chunk.iter().zip(parts) {
+                if !part.is_empty() {
+                    result.insert(original.clone(), part.to_string());
                 }
             }
-            start = end;
+        }
+    }
+
+    pub(crate) fn batch_translate_strings(
+        &mut self,
+        mod_entry_id: &str,
+        strings: &[String],
+    ) -> HashMap<String, String> {
+        let mut result = HashMap::new();
+        for chunk in Self::translation_batches(strings) {
+            let blob = chunk.join(Self::BATCH_TRANSLATION_DELIM);
+            self.request_unlinked_text_translation(mod_entry_id, blob.clone(), false);
+            self.read_batch_translation(mod_entry_id, chunk, &blob, &mut result);
+        }
+        result
+    }
+
+    fn cached_batch_translations(
+        &self,
+        mod_entry_id: &str,
+        strings: &[String],
+    ) -> HashMap<String, String> {
+        let mut result = HashMap::new();
+        for chunk in Self::translation_batches(strings) {
+            let blob = chunk.join(Self::BATCH_TRANSLATION_DELIM);
+            self.read_batch_translation(mod_entry_id, chunk, &blob, &mut result);
         }
         result
     }
@@ -641,6 +687,40 @@ impl HestiaApp {
         }
     }
 
+    pub(crate) fn translate_game_overlay_info(&mut self, mod_entry_id: &str) {
+        if !self.state.static_prefs.always_translate_mod_details {
+            return;
+        }
+        self.maybe_translate_my_mod_details(mod_entry_id);
+        let Some(mod_entry) = self
+            .state
+            .mods
+            .iter()
+            .find(|mod_entry| mod_entry.id == mod_entry_id)
+        else {
+            return;
+        };
+        if mod_entry
+            .source
+            .as_ref()
+            .and_then(|source| source.gamebanana.as_ref())
+            .is_none()
+        {
+            return;
+        }
+        let files = Self::mod_text_files_to_translate(mod_entry);
+        if files.is_empty() {
+            return;
+        }
+        self.my_mods_translation_state
+            .entry(mod_entry_id.to_string())
+            .or_default()
+            .unlinked_translation_enabled = true;
+        for content in files {
+            self.request_unlinked_text_translation(mod_entry_id, content, false);
+        }
+    }
+
     pub(crate) fn toggle_browse_translation(&mut self, mod_id: u64) {
         let Some(detail) = self.browse_state.details.get(&mod_id) else {
             return;
@@ -732,6 +812,7 @@ impl HestiaApp {
         if translation_state.translation_lang.is_some() {
             translation_state.translation_lang = None;
             translation_state.translated_profile = None;
+            translation_state.unlinked_translation_enabled = false;
             return;
         }
 
@@ -847,21 +928,31 @@ impl HestiaApp {
                         state.unlinked_loading.remove(&memory_key);
                     }
                 }
-                if lang != self.current_translation_lang()
-                    || !self
-                        .unlinked_texts_to_translate(&mod_entry_id)
-                        .iter()
-                        .any(|(_, hash)| hash == &content_hash)
-                {
+                let expected = self
+                    .state
+                    .mods
+                    .iter()
+                    .find(|mod_entry| mod_entry.id == mod_entry_id)
+                    .is_some_and(|mod_entry| {
+                        Self::mod_texts_to_translate(mod_entry)
+                            .iter()
+                            .any(|(_, hash)| hash == &content_hash)
+                    })
+                    || self
+                        .game_overlay_hotkey_label_hashes(&mod_entry_id)
+                        .contains(&content_hash);
+                if lang != self.current_translation_lang() || !expected {
                     continue;
                 }
                 match result {
                     Ok(translation) => {
                         self.my_mods_translation_state
-                            .entry(mod_entry_id)
+                            .entry(mod_entry_id.clone())
                             .or_default()
                             .unlinked_translations
                             .insert(memory_key, translation);
+                        self.resend_game_overlay_info(|mod_entry| mod_entry.id == mod_entry_id);
+                        self.resend_game_overlay_hotkeys(&mod_entry_id);
                     }
                     Err(err) => {
                         let text = self.text();
@@ -901,6 +992,13 @@ impl HestiaApp {
             match result {
                 Ok(profile) => {
                     self.apply_translated_profile(mod_id, &lang, &source_hash, profile);
+                    self.resend_game_overlay_info(|mod_entry| {
+                        mod_entry
+                            .source
+                            .as_ref()
+                            .and_then(|source| source.gamebanana.as_ref())
+                            .is_some_and(|link| link.mod_id == mod_id)
+                    });
                 }
                 Err(err) => {
                     self.set_translation_loading_for_gamebanana_mod(mod_id, false);

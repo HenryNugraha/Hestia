@@ -948,7 +948,7 @@ impl eframe::App for OverlayPreview {
             let answers = hotkey_requests
                 .iter()
                 .filter_map(|request| match request {
-                    FromOverlay::Hotkeys { mod_id } => Some(data::sample_hotkeys(mod_id)),
+                    FromOverlay::Hotkeys { mod_id, .. } => Some(data::sample_hotkeys(mod_id)),
                     _ => None,
                 })
                 .collect();
@@ -956,7 +956,7 @@ impl eframe::App for OverlayPreview {
             let answers = hotkey_requests
                 .iter()
                 .filter_map(|request| match request {
-                    FromOverlay::Info { mod_id } => Some(data::sample_info(mod_id)),
+                    FromOverlay::Info { mod_id, .. } => Some(data::sample_info(mod_id)),
                     _ => None,
                 })
                 .collect();

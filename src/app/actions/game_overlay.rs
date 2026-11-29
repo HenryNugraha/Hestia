@@ -26,6 +26,8 @@ struct GameOverlay {
     preview: Option<String>,
     pending_hotkey_press: Option<u64>,
     hotkey_mods: HashSet<String>,
+    hotkey_labels: HashMap<String, Vec<String>>,
+    info_mods: HashSet<String>,
 }
 
 impl HestiaApp {
@@ -173,11 +175,14 @@ impl HestiaApp {
                 OverlayEvent::Message(overlay_protocol::FromOverlay::ListCharacters) => {
                     browse.push(None);
                 }
-                OverlayEvent::Message(overlay_protocol::FromOverlay::Hotkeys { mod_id }) => {
-                    hotkeys.push(mod_id);
+                OverlayEvent::Message(overlay_protocol::FromOverlay::Hotkeys {
+                    mod_id,
+                    opened,
+                }) => {
+                    hotkeys.push((mod_id, opened));
                 }
-                OverlayEvent::Message(overlay_protocol::FromOverlay::Info { mod_id }) => {
-                    infos.push(mod_id);
+                OverlayEvent::Message(overlay_protocol::FromOverlay::Info { mod_id, opened }) => {
+                    infos.push((mod_id, opened));
                 }
                 OverlayEvent::Message(overlay_protocol::FromOverlay::PressHotkey {
                     id,
@@ -230,7 +235,7 @@ impl HestiaApp {
             for message in installs {
                 self.handle_game_overlay_install(&game_id, message);
             }
-            for mod_id in hotkeys {
+            for (mod_id, opened) in hotkeys {
                 let Some(entry) = self
                     .state
                     .mods
@@ -241,21 +246,34 @@ impl HestiaApp {
                     continue;
                 };
                 self.ensure_hotkey_values_cached(&entry);
+                if opened && self.game_overlay_translates_hotkeys(&mod_id) {
+                    let labels =
+                        hotkeys_list_translatable_labels(&parse_mod_config_inis(&entry.root_path));
+                    self.batch_translate_strings(&mod_id, &labels);
+                    self.game_overlay
+                        .hotkey_labels
+                        .insert(mod_id.clone(), labels);
+                }
                 let values = self.cached_hotkey_values(&mod_id);
+                let translations = self.game_overlay_hotkey_translations(&mod_id);
                 if let Some(process) = &self.game_overlay.process {
                     self.game_overlay.hotkey_mods.insert(mod_id.clone());
-                    process.send_hotkeys(mod_id, entry.root_path, values);
+                    process.send_hotkeys(mod_id, entry.root_path, values, translations);
                 }
             }
-            for mod_id in infos {
+            for (mod_id, opened) in infos {
+                let in_game = |entry: &ModEntry| entry.id == mod_id && entry.game_id == game_id;
+                if !self.state.mods.iter().any(in_game) {
+                    continue;
+                }
+                if opened {
+                    self.translate_game_overlay_info(&mod_id);
+                    self.game_overlay.info_mods.insert(mod_id.clone());
+                }
                 if let Some(process) = &self.game_overlay.process
-                    && let Some(entry) = self
-                        .state
-                        .mods
-                        .iter()
-                        .find(|entry| entry.id == mod_id && entry.game_id == game_id)
+                    && let Some(entry) = self.state.mods.iter().find(|entry| in_game(entry))
                 {
-                    process.send_info(entry);
+                    process.send_info(self.game_overlay_info_draft(entry));
                 }
             }
             for (id, mod_id, index, key) in presses {
@@ -392,8 +410,86 @@ impl HestiaApp {
                 mod_id.to_owned(),
                 entry.root_path.clone(),
                 self.cached_hotkey_values(mod_id),
+                self.game_overlay_hotkey_translations(mod_id),
             );
         }
+    }
+
+    fn game_overlay_translates_hotkeys(&self, mod_id: &str) -> bool {
+        self.state.static_prefs.always_translate_mod_details
+            || self
+                .my_mods_translation_state
+                .get(mod_id)
+                .is_some_and(|state| {
+                    state.translation_lang.is_some() || state.unlinked_translation_enabled
+                })
+    }
+
+    fn game_overlay_hotkey_translations(&self, mod_id: &str) -> HashMap<String, String> {
+        match self.game_overlay.hotkey_labels.get(mod_id) {
+            Some(labels) if self.game_overlay_translates_hotkeys(mod_id) => {
+                self.cached_batch_translations(mod_id, labels)
+            }
+            _ => HashMap::new(),
+        }
+    }
+
+    fn game_overlay_hotkey_label_hashes(&self, mod_id: &str) -> Vec<String> {
+        self.game_overlay
+            .hotkey_labels
+            .get(mod_id)
+            .map(|labels| Self::batch_translation_hashes(labels))
+            .unwrap_or_default()
+    }
+
+    fn resend_game_overlay_info(&self, translated: impl Fn(&ModEntry) -> bool) {
+        let Some(process) = &self.game_overlay.process else {
+            return;
+        };
+        for entry in
+            self.state.mods.iter().filter(|entry| {
+                self.game_overlay.info_mods.contains(&entry.id) && translated(entry)
+            })
+        {
+            process.send_info(self.game_overlay_info_draft(entry));
+        }
+    }
+
+    fn game_overlay_info_draft(&self, entry: &ModEntry) -> OverlayInfoDraft {
+        let mut draft = OverlayInfoDraft::new(entry);
+        let linked = entry
+            .source
+            .as_ref()
+            .and_then(|source| source.gamebanana.as_ref())
+            .is_some();
+        let lang = self.current_translation_lang();
+        let translated_profile = self
+            .my_mods_translation_state
+            .get(&entry.id)
+            .filter(|state| state.translation_lang.as_deref() == Some(lang))
+            .and_then(|state| state.translated_profile.as_ref())
+            .and_then(|profile| profile.html_text.clone());
+        let translated_description = entry
+            .metadata
+            .user
+            .description
+            .as_deref()
+            .filter(|_| !linked)
+            .and_then(|description| self.unlinked_translation_for_content(&entry.id, description));
+        if let Some(html) = translated_profile {
+            draft.description_html = Some(html);
+        } else if let Some(translation) = translated_description {
+            draft.description_html = Some(translation.to_owned());
+        }
+        for source in &mut draft.text_sources {
+            if source.path != draft.note_path
+                && let Some(translation) =
+                    self.unlinked_translation_for_content(&entry.id, &source.content)
+            {
+                source.content = translation.to_owned();
+            }
+        }
+        draft
     }
 
     fn answer_game_overlay_hotkey(&self, id: u64, error: Option<String>) {
@@ -620,6 +716,8 @@ impl HestiaApp {
                 tracing::info!(game = %running.id, "Started the in-game overlay");
                 self.game_overlay.process = Some(process);
                 self.game_overlay.hotkey_mods.clear();
+                self.game_overlay.hotkey_labels.clear();
+                self.game_overlay.info_mods.clear();
                 self.game_overlay.sent = Some(library);
                 self.game_overlay.sent_settings = Some(start_settings);
                 self.game_overlay.next_library_check = Some(now + GAME_OVERLAY_LIBRARY_INTERVAL);

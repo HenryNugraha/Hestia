@@ -426,7 +426,12 @@ struct OverlayProcess {
 }
 
 enum OverlayReadRequest {
-    Hotkeys(String, PathBuf, HashMap<String, String>),
+    Hotkeys(
+        String,
+        PathBuf,
+        HashMap<String, String>,
+        HashMap<String, String>,
+    ),
     Info(OverlayInfoDraft),
 }
 
@@ -585,16 +590,23 @@ impl OverlayProcess {
         });
     }
 
-    fn send_hotkeys(&self, mod_id: String, root: PathBuf, values: HashMap<String, String>) {
-        let _ = self
-            .reads
-            .send(OverlayReadRequest::Hotkeys(mod_id, root, values));
+    fn send_hotkeys(
+        &self,
+        mod_id: String,
+        root: PathBuf,
+        values: HashMap<String, String>,
+        translations: HashMap<String, String>,
+    ) {
+        let _ = self.reads.send(OverlayReadRequest::Hotkeys(
+            mod_id,
+            root,
+            values,
+            translations,
+        ));
     }
 
-    fn send_info(&self, entry: &ModEntry) {
-        let _ = self
-            .reads
-            .send(OverlayReadRequest::Info(OverlayInfoDraft::new(entry)));
+    fn send_info(&self, draft: OverlayInfoDraft) {
+        let _ = self.reads.send(OverlayReadRequest::Info(draft));
     }
 
     fn answer_hotkey(&self, id: u64, error: Option<String>) {
@@ -688,8 +700,10 @@ fn write_to_overlay(outbox: &OverlayOutbox, mut stdin: std::process::ChildStdin)
 
 fn read_mods(outbox: &OverlayOutbox, requests: &std::sync::mpsc::Receiver<OverlayReadRequest>) {
     for request in requests {
-        let (mod_id, root, values) = match request {
-            OverlayReadRequest::Hotkeys(mod_id, root, values) => (mod_id, root, values),
+        let (mod_id, root, values, translations) = match request {
+            OverlayReadRequest::Hotkeys(mod_id, root, values, translations) => {
+                (mod_id, root, values, translations)
+            }
             OverlayReadRequest::Info(draft) => {
                 outbox.send(overlay_protocol::ToOverlay::Info(draft.resolve()));
                 continue;
@@ -700,7 +714,7 @@ fn read_mods(outbox: &OverlayOutbox, requests: &std::sync::mpsc::Receiver<Overla
             .iter()
             .map(|row| overlay_protocol::ModHotkey {
                 key: row.key.clone(),
-                label: row.label.clone(),
+                label: translations.get(&row.label).unwrap_or(&row.label).clone(),
                 raw: row.raw_key.clone(),
                 unavailable: hotkey_row_unavailable(row, &rows, &values),
             })
