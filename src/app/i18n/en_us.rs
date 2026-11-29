@@ -1066,4 +1066,6 @@ const EN_US: [&str; TEXT_KEY_COUNT] = [
     "Bring Hestia to Front", // SettingsOneClickArrivalFront
     "Keep Hestia Where It Is", // SettingsOneClickArrivalStay
     "When you use 1-click install on GameBanana while Hestia is open, Hestia either comes to the front or stays where it is. Either way, it starts on the mod right away.", // SettingsOneClickArrivalTooltip
+    "Minimize", // GameOverlayMinimize
+    "Return", // GameOverlayReturn
 ];

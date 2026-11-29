@@ -1059,10 +1059,12 @@ pub(crate) enum TextKey {
     SettingsOneClickArrivalFront,
     SettingsOneClickArrivalStay,
     SettingsOneClickArrivalTooltip,
+    GameOverlayMinimize,
+    GameOverlayReturn,
 }
 
 impl TextKey {
-    const COUNT: usize = Self::SettingsOneClickArrivalTooltip as usize + 1;
+    const COUNT: usize = Self::GameOverlayReturn as usize + 1;
 }
 
 include!("i18n/en_us.rs");

@@ -1066,4 +1066,6 @@ const ZH_CN: [&str; TEXT_KEY_COUNT] = [
     "将 Hestia 置于前台", // SettingsOneClickArrivalFront
     "保持 Hestia 原样", // SettingsOneClickArrivalStay
     "在 Hestia 已打开时使用 GameBanana 的一键安装，Hestia 会切换到前台，或保持原样。无论哪种，Hestia 都会立即处理该模组。", // SettingsOneClickArrivalTooltip
+    "最小化", // GameOverlayMinimize
+    "还原", // GameOverlayReturn
 ];

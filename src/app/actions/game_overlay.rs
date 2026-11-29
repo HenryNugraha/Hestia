@@ -140,6 +140,7 @@ impl HestiaApp {
         let mut presses = Vec::new();
         let mut opacity_changed = None;
         let mut all_characters_changed = None;
+        let mut panel_spot_changed = None;
         let mut exited = false;
         while let Ok(event) = process.events.try_recv() {
             match event {
@@ -159,6 +160,12 @@ impl HestiaApp {
                 }
                 OverlayEvent::Message(overlay_protocol::FromOverlay::AllCharacters { show }) => {
                     all_characters_changed = Some(show);
+                }
+                OverlayEvent::Message(overlay_protocol::FromOverlay::PanelSpot {
+                    left,
+                    bottom,
+                }) => {
+                    panel_spot_changed = Some([left, bottom]);
                 }
                 OverlayEvent::Message(overlay_protocol::FromOverlay::Browse(request)) => {
                     browse.push(Some(request));
@@ -200,13 +207,22 @@ impl HestiaApp {
             opacity_changed.filter(|&opacity| prefs.game_overlay_opacity != Some(opacity));
         let all_characters_changed =
             all_characters_changed.filter(|&show| prefs.game_overlay_all_characters != show);
+        let panel_spot_changed = panel_spot_changed
+            .filter(|spot| spot.iter().all(|value| value.is_finite()))
+            .filter(|&spot| prefs.game_overlay_panel_spot != Some(spot));
         if let Some(opacity) = opacity_changed {
             prefs.game_overlay_opacity = Some(opacity);
         }
         if let Some(show) = all_characters_changed {
             prefs.game_overlay_all_characters = show;
         }
-        if opacity_changed.is_some() || all_characters_changed.is_some() {
+        if let Some(spot) = panel_spot_changed {
+            prefs.game_overlay_panel_spot = Some(spot);
+        }
+        if opacity_changed.is_some()
+            || all_characters_changed.is_some()
+            || panel_spot_changed.is_some()
+        {
             self.game_overlay.sent_settings = Some(self.game_overlay_settings());
             self.save_state();
         }
@@ -400,6 +416,7 @@ impl HestiaApp {
             pin_button: prefs.game_overlay_pin_button,
             character_layout: prefs.game_overlay_character_layout,
             zoom: prefs.interface_zoom,
+            panel_spot: prefs.game_overlay_panel_spot,
         }
     }
 

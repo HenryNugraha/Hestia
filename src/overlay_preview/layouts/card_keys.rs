@@ -19,7 +19,9 @@ const BUTTON_SIZE: f32 = 21.0;
 const BUTTON_GAP: f32 = 4.0;
 const LABEL_SECS: f32 = 0.12;
 const LABEL_PADDING: f32 = 5.0;
-const LABEL_GAP: f32 = 2.0;
+const TAG_PADDING: f32 = 3.0;
+const TAG_GAP: f32 = 3.0;
+const TAG_SLIDE: f32 = 3.0;
 const INSET: f32 = 8.0;
 const PADDING: f32 = 10.0;
 const HEADER_HEIGHT: f32 = 37.0;
@@ -33,6 +35,29 @@ pub(super) enum Side {
     Keys,
     Info,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CardButton {
+    Turn(Side),
+    Panel,
+}
+
+impl CardButton {
+    fn label_slot(self) -> usize {
+        match self {
+            Self::Turn(side) => side as usize,
+            Self::Panel => PANEL_LABEL,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PanelButton {
+    Minimize,
+    Return,
+}
+
+const PANEL_LABEL: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Face {
@@ -56,13 +81,6 @@ pub(super) struct Buttons {
 }
 
 impl Buttons {
-    pub(super) fn open(&self) -> f32 {
-        self.list
-            .iter()
-            .map(|button| button.open)
-            .fold(0.0, f32::max)
-    }
-
     pub(super) fn room(&self) -> f32 {
         self.list.len() as f32 * BUTTON_ROOM
     }
@@ -73,11 +91,13 @@ impl Buttons {
 }
 
 struct BackButton {
-    side: Side,
+    action: CardButton,
+    icon: lucide_icons::Icon,
     id: egui::Id,
     lit: bool,
     rect: Rect,
     label: Arc<Galley>,
+    hovered: bool,
     open: f32,
 }
 
@@ -90,14 +110,6 @@ struct Label {
 }
 
 impl Label {
-    fn shown(&self, id: egui::Id, pass: u64) -> f32 {
-        if self.id == Some(id) && self.pass + 1 >= pass {
-            egui::emath::easing::cubic_out(self.open)
-        } else {
-            0.0
-        }
-    }
-
     fn update(&mut self, id: egui::Id, hovered: bool, pass: u64, dt: f32) -> f32 {
         if self.id != Some(id) || self.pass + 1 < pass {
             self.open = 0.0;
@@ -172,7 +184,7 @@ pub(super) struct CardKeys {
     hidden_rows: usize,
     fit: usize,
     wheel: f32,
-    labels: [Label; 2],
+    labels: [Label; 3],
     presses: Vec<Press>,
     next_press: u64,
     lit: Option<Lit>,
@@ -276,7 +288,11 @@ impl CardKeys {
                 mod_id: mod_id.to_owned(),
             });
         }
-        self.labels[side as usize].hold();
+        self.labels[CardButton::Turn(side).label_slot()].hold();
+    }
+
+    pub(super) fn hold_panel_label(&mut self) {
+        self.labels[PANEL_LABEL].hold();
     }
 
     pub(super) fn reset(&mut self) {
@@ -470,6 +486,7 @@ impl CardKeys {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn buttons(
         &mut self,
         ui: &Ui,
@@ -477,77 +494,85 @@ impl CardKeys {
         id: egui::Id,
         mod_id: &str,
         back: bool,
+        panel: Option<PanelButton>,
         overlay_opacity: u8,
     ) -> Option<Buttons> {
         let lit = self.flip.as_ref().filter(|_| back).map(|flip| flip.side);
-        let sides: Vec<Side> = [Side::Keys, Side::Info]
+        let mut actions: Vec<CardButton> = [Side::Keys, Side::Info]
             .into_iter()
             .filter(|&side| self.has_side(mod_id, side))
+            .map(CardButton::Turn)
             .collect();
-        if sides.is_empty() {
+        if actions.is_empty() {
             return None;
+        }
+        if back && panel.is_some() {
+            actions.push(CardButton::Panel);
         }
         let pass = ui.ctx().cumulative_pass_nr();
         let dt = ui.input(|input| input.stable_dt).min(0.1);
         let mut right = button_rect(card).max.x;
-        let mut list = Vec::with_capacity(sides.len());
-        for (index, &side) in sides.iter().enumerate() {
-            let lit = lit == Some(side);
-            let (id, key) = match side {
-                Side::Keys => (
+        let mut list = Vec::with_capacity(actions.len());
+        for &action in &actions {
+            let lit = matches!(action, CardButton::Turn(side) if lit == Some(side));
+            let (id, key, icon) = match action {
+                CardButton::Turn(Side::Keys) => (
                     id.with("keys"),
                     if lit {
                         TextKey::GameOverlayHideHotkeys
                     } else {
                         TextKey::GameOverlayShowHotkeys
                     },
+                    lucide_icons::Icon::Keyboard,
                 ),
-                Side::Info => (
+                CardButton::Turn(Side::Info) => (
                     id.with("info"),
                     if lit {
                         TextKey::GameOverlayHideInfo
                     } else {
                         TextKey::GameOverlayShowInfo
                     },
+                    lucide_icons::Icon::Info,
                 ),
+                CardButton::Panel => match panel {
+                    Some(PanelButton::Return) => (
+                        id.with("return"),
+                        TextKey::GameOverlayReturn,
+                        lucide_icons::Icon::Maximize2,
+                    ),
+                    _ => (
+                        id.with("minimize"),
+                        TextKey::GameOverlayMinimize,
+                        lucide_icons::Icon::Minimize2,
+                    ),
+                },
             };
-            let others = (sides.len() - index - 1) as f32 * BUTTON_ROOM;
+            let rect = Rect::from_min_max(
+                egui::pos2(right - BUTTON_SIZE, card.min.y + INSET),
+                egui::pos2(right, card.min.y + INSET + BUTTON_SIZE),
+            );
             let label = elided_galley(
                 ui,
                 text(key),
                 FontId::proportional(11.0),
                 content_gray(235, overlay_opacity),
-                right
-                    - card.min.x
-                    - INSET
-                    - BUTTON_ROOM
-                    - others
-                    - BUTTON_SIZE
-                    - LABEL_GAP
-                    - LABEL_PADDING,
+                rect.max.x - card.min.x - INSET - 2.0 * LABEL_PADDING,
             );
-            let open_width = BUTTON_SIZE + LABEL_GAP + label.size().x + LABEL_PADDING;
-            let place = |open: f32| {
-                let width = egui::lerp(BUTTON_SIZE..=open_width, open);
-                Rect::from_min_max(
-                    egui::pos2(right - width, card.min.y + INSET),
-                    egui::pos2(right, card.min.y + INSET + BUTTON_SIZE),
-                )
-            };
-            let state = &mut self.labels[side as usize];
-            let hovered = ui.rect_contains_pointer(place(state.shown(id, pass)));
+            let hovered = ui.rect_contains_pointer(rect);
+            let state = &mut self.labels[action.label_slot()];
             let open = state.update(id, hovered, pass, dt);
             if state.moving() {
                 ui.ctx().request_repaint();
             }
-            let rect = place(open);
             right = rect.min.x - BUTTON_GAP;
             list.push(BackButton {
-                side,
+                action,
+                icon,
                 id,
                 lit,
                 rect,
                 label,
+                hovered,
                 open,
             });
         }
@@ -559,66 +584,48 @@ impl CardKeys {
         ui: &Ui,
         buttons: Buttons,
         overlay_opacity: u8,
-    ) -> Option<Side> {
+    ) -> Option<CardButton> {
         let mut clicked = None;
+        let mut tags = Vec::new();
         for button in buttons.list {
-            let side = button.side;
-            if self.paint_button(ui, button, overlay_opacity) {
-                clicked = Some(side);
+            if self.paint_button(ui, &button, overlay_opacity) {
+                clicked = Some(button.action);
             }
+            if button.open > 0.0 {
+                tags.push(button);
+            }
+        }
+        tags.sort_by_key(|button| button.hovered);
+        for button in tags {
+            paint_button_tag(ui, button, overlay_opacity);
         }
         clicked
     }
 
-    fn paint_button(&mut self, ui: &Ui, button: BackButton, overlay_opacity: u8) -> bool {
-        let BackButton {
-            side,
-            id,
-            lit,
-            rect,
-            label,
-            open,
-        } = button;
-        self.own_clicks.push(rect);
+    fn paint_button(&mut self, ui: &Ui, button: &BackButton, overlay_opacity: u8) -> bool {
+        self.own_clicks.push(button.rect);
         let response = ui
-            .interact(rect, id, Sense::click())
+            .interact(button.rect, button.id, Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let hovered = response.hovered();
         let fill = Color32::from_black_alpha(chrome_alpha(
             if hovered { 225 } else { 185 },
             overlay_opacity,
         ));
-        ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
-        let color = if lit {
+        ui.painter()
+            .rect_filled(button.rect, CornerRadius::same(4), fill);
+        let color = if button.lit {
             content_color(ACCENT, overlay_opacity)
         } else {
             content_gray(if hovered { 255 } else { 225 }, overlay_opacity)
         };
-        let icon = Rect::from_min_max(egui::pos2(rect.max.x - BUTTON_SIZE, rect.min.y), rect.max);
         ui.painter().text(
-            icon.center(),
+            button.rect.center(),
             Align2::CENTER_CENTER,
-            char::from(match side {
-                Side::Keys => lucide_icons::Icon::Keyboard,
-                Side::Info => lucide_icons::Icon::Info,
-            })
-            .to_string(),
+            char::from(button.icon).to_string(),
             FontId::new(13.0, egui::FontFamily::Name("preview-icons".into())),
             color,
         );
-        if open > 0.0 {
-            let pos = egui::pos2(
-                icon.min.x - LABEL_GAP - label.size().x,
-                rect.center().y - label.size().y * 0.5,
-            );
-            ui.painter()
-                .with_clip_rect(rect)
-                .galley_with_override_text_color(
-                    pos,
-                    label,
-                    scale_color_alpha(content_gray(235, overlay_opacity), open),
-                );
-        }
         response.clicked()
     }
 
@@ -636,7 +643,7 @@ impl CardKeys {
         overlay_opacity: u8,
         selecting: bool,
         buttons: Option<Buttons>,
-    ) -> Option<Side> {
+    ) -> Option<CardButton> {
         let settled = shown.width() >= card.width();
         if settled {
             self.own_clicks.push(card);
@@ -943,6 +950,25 @@ pub(super) fn button_rect(card: Rect) -> Rect {
 
 const BUTTON_ROOM: f32 = BUTTON_SIZE + BUTTON_GAP;
 
+fn paint_button_tag(ui: &Ui, button: BackButton, overlay_opacity: u8) {
+    let size = button.label.size() + Vec2::new(2.0 * LABEL_PADDING, 2.0 * TAG_PADDING);
+    let top = button.rect.max.y + TAG_GAP - (1.0 - button.open) * TAG_SLIDE;
+    let tag = Rect::from_min_size(egui::pos2(button.rect.max.x - size.x, top), size);
+    ui.painter().rect_filled(
+        tag,
+        CornerRadius::same(4),
+        scale_color_alpha(
+            Color32::from_black_alpha(chrome_alpha(225, overlay_opacity)),
+            button.open,
+        ),
+    );
+    ui.painter().galley_with_override_text_color(
+        tag.center() - button.label.size() * 0.5,
+        button.label,
+        scale_color_alpha(content_gray(235, overlay_opacity), button.open),
+    );
+}
+
 pub(super) fn narrowed(card: Rect, width: f32) -> Rect {
     Rect::from_center_size(
         card.center(),
@@ -985,10 +1011,9 @@ mod tests {
         let id = egui::Id::new("keys");
         let mut label = Label::default();
         label.update(id, true, 1, LABEL_SECS);
-        assert_eq!(label.shown(id, 2), 1.0);
-        assert_eq!(label.shown(id, 3), 0.0);
-        assert_eq!(label.shown(egui::Id::new("other"), 2), 0.0);
+        assert_eq!(label.update(id, true, 2, 0.0), 1.0);
         assert!(label.update(id, true, 5, LABEL_SECS * 0.5) < 1.0);
+        assert!(label.update(egui::Id::new("other"), true, 6, LABEL_SECS * 0.5) < 1.0);
     }
 
     #[test]

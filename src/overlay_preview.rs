@@ -256,6 +256,7 @@ fn launch(start: Option<crate::overlay_protocol::Start>) -> anyhow::Result<()> {
                 egui_keys,
                 session: session::Session::default(),
                 search: search::Search::default(),
+                panel: None,
                 focus_return_pending: false,
                 hotkey_warning,
                 focus_warning: None,
@@ -305,6 +306,7 @@ struct OverlayPreview {
     egui_keys: Option<keyboard::EguiKeys>,
     session: session::Session,
     search: search::Search,
+    panel: Option<platform::WindowBounds>,
     focus_return_pending: bool,
     hotkey_warning: Option<TextKey>,
     focus_warning: Option<TextKey>,
@@ -586,9 +588,17 @@ impl eframe::App for OverlayPreview {
         if let Some(keys) = &mut self.egui_keys {
             events.extend(keys.drain());
         }
+        if self.samples.take_minimize() && self.panel.is_none() {
+            self.enter_panel(&ctx);
+        }
         let mut escape = false;
         let mut commands = Vec::new();
         for event in events {
+            if self.panel.is_some() {
+                let transition = self.panel_event(&ctx, event);
+                self.apply_transition(&ctx, transition);
+                continue;
+            }
             let transition = match event {
                 keyboard::Event::Hotkey { focused } => {
                     self.focus_warning = (!focused).then_some(TextKey::GameOverlayFocusTakeFailed);
@@ -669,7 +679,7 @@ impl eframe::App for OverlayPreview {
             };
             self.apply_transition(&ctx, transition);
         }
-        platform::set_click_takes_keyboard(self.pinned);
+        platform::set_click_takes_keyboard(self.pinned || self.panel.is_some());
         if self.focus_return_pending {
             if self.keyboard.as_ref().is_some_and(keyboard::Keyboard::busy) {
                 ctx.request_repaint_after(Duration::from_millis(50));
@@ -701,6 +711,9 @@ impl eframe::App for OverlayPreview {
             .pointer_completion
             .begin_frame(self.expanded && !escape, pressed_inside);
         let expanded = self.pinned || self.session.is_open() || completing_pointer;
+        if !expanded {
+            self.leave_panel(&ctx);
+        }
         if expanded != self.expanded {
             self.samples.dismiss_transient_ui(&ctx);
             if !expanded {
@@ -738,107 +751,128 @@ impl eframe::App for OverlayPreview {
         }
         let idle_width = self.idle_width(&ctx);
         let mut visible_regions = Vec::new();
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(root, |ui| {
-                ui.multiply_opacity(strip_opacity);
-                let bounds = ui.max_rect();
-                let opening = self.motion.strip();
-                let layout = motion::geometry(bounds, opening, idle_width);
-                visible_regions.push(layout.base);
-                ui.painter().rect_filled(
-                    layout.base,
-                    0,
-                    Color32::from_rgba_unmultiplied(32, 32, 32, base_alpha(self.opacity)),
-                );
-                let hotkey = self.settings.hotkey.label();
-                let warning = |key: TextKey| text(key).replace("{key}", &hotkey);
-                let message: Option<(String, bool)> = self
-                    .restore_error
-                    .clone()
-                    .map(|error| (error, true))
-                    .or_else(|| {
-                        let notice = self.live.as_ref()?.notice.as_ref()?;
-                        Some((notice.text.clone(), notice.warning))
-                    })
-                    .or_else(|| self.focus_warning.map(|key| (warning(key), true)))
-                    .or_else(|| self.hotkey_warning.map(|key| (warning(key), true)));
-                if opening > 0.5 {
-                    let mut header_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .id_salt("expanded-header")
-                            .max_rect(layout.header.shrink2(egui::vec2(10.0, 8.0))),
-                    );
-                    header_ui.set_clip_rect(layout.base);
-                    header_ui.multiply_opacity(((opening - 0.5) * 2.0).clamp(0.0, 1.0));
-                    self.show_header(&mut header_ui, self.opacity, message.as_ref());
-                    let mut strip_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .id_salt("category-rail")
-                            .max_rect(layout.rail.shrink2(egui::vec2(10.0, 3.0))),
-                    );
-                    strip_ui.set_clip_rect(layout.rail.intersect(layout.base));
-                    strip_ui.multiply_opacity(((opening - 0.5) * 2.0).clamp(0.0, 1.0));
-                    self.samples
-                        .show_category_strip(&mut strip_ui, self.opacity);
+        if self.panel.is_some() {
+            let mut frame = layouts::PanelFrame::default();
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(root, |ui| frame = self.samples.show_panel(ui, self.opacity));
+            visible_regions.extend_from_slice(self.samples.visible_card_rects());
+            if frame.drag_started {
+                self.start_window_drag(&ctx);
+            }
+            if frame.drag_stopped {
+                self.save_panel_spot();
+            }
+            if frame.returned || !frame.shown {
+                self.leave_panel(&ctx);
+                if !platform::has_keyboard() && !(frame.returned && platform::take_keyboard()) {
+                    let transition = self.session.deactivated();
+                    self.apply_transition(&ctx, transition);
                 }
-                if opening < 0.5 {
-                    let drag = ui.interact(
+            }
+        } else {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(root, |ui| {
+                    ui.multiply_opacity(strip_opacity);
+                    let bounds = ui.max_rect();
+                    let opening = self.motion.strip();
+                    let layout = motion::geometry(bounds, opening, idle_width);
+                    visible_regions.push(layout.base);
+                    ui.painter().rect_filled(
                         layout.base,
-                        ui.id().with("mini-strip-drag"),
-                        egui::Sense::drag(),
+                        0,
+                        Color32::from_rgba_unmultiplied(32, 32, 32, base_alpha(self.opacity)),
                     );
-                    if drag.drag_started() {
-                        self.start_window_drag(&ctx);
+                    let hotkey = self.settings.hotkey.label();
+                    let warning = |key: TextKey| text(key).replace("{key}", &hotkey);
+                    let message: Option<(String, bool)> = self
+                        .restore_error
+                        .clone()
+                        .map(|error| (error, true))
+                        .or_else(|| {
+                            let notice = self.live.as_ref()?.notice.as_ref()?;
+                            Some((notice.text.clone(), notice.warning))
+                        })
+                        .or_else(|| self.focus_warning.map(|key| (warning(key), true)))
+                        .or_else(|| self.hotkey_warning.map(|key| (warning(key), true)));
+                    if opening > 0.5 {
+                        let mut header_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("expanded-header")
+                                .max_rect(layout.header.shrink2(egui::vec2(10.0, 8.0))),
+                        );
+                        header_ui.set_clip_rect(layout.base);
+                        header_ui.multiply_opacity(((opening - 0.5) * 2.0).clamp(0.0, 1.0));
+                        self.show_header(&mut header_ui, self.opacity, message.as_ref());
+                        let mut strip_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("category-rail")
+                                .max_rect(layout.rail.shrink2(egui::vec2(10.0, 3.0))),
+                        );
+                        strip_ui.set_clip_rect(layout.rail.intersect(layout.base));
+                        strip_ui.multiply_opacity(((opening - 0.5) * 2.0).clamp(0.0, 1.0));
+                        self.samples
+                            .show_category_strip(&mut strip_ui, self.opacity);
                     }
-                    let idle_rect = egui::Rect::from_center_size(
-                        egui::pos2(
-                            layout.base.center().x,
-                            layout.base.top() + IDLE_SIZE.y / 2.0,
-                        ),
-                        egui::vec2(idle_width, IDLE_SIZE.y),
-                    );
-                    let mut idle_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .id_salt("mini-header")
-                            .max_rect(idle_rect.shrink2(egui::vec2(10.0, 8.0))),
-                    );
-                    idle_ui.multiply_opacity((1.0 - opening * 2.0).clamp(0.0, 1.0));
-                    self.show_idle(&mut idle_ui);
-                }
-                if self.motion.cards() > 0.001 {
-                    let mut gallery_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .id_salt("gallery")
-                            .max_rect(layout.gallery),
-                    );
-                    self.samples.show_carousel(&mut gallery_ui, self.opacity);
-                    let preview_rect = egui::Rect::from_min_max(
-                        bounds.min + egui::vec2(10.0, 10.0),
-                        egui::pos2(bounds.right() - 10.0, layout.base.top() - 10.0),
-                    );
-                    self.samples
-                        .show_held_preview(ui, preview_rect, self.opacity);
-                    visible_regions.extend_from_slice(self.samples.visible_card_rects());
-                }
-                if opening <= 0.5
-                    && let Some((message, red)) = message
-                {
-                    let warning = egui::Rect::from_min_size(
-                        layout.base.min - egui::vec2(0.0, 40.0),
-                        egui::vec2(layout.base.width(), 40.0),
-                    );
-                    visible_regions.push(warning);
-                    ui.painter().rect_filled(warning, 0, Color32::from_gray(32));
-                    let mut warning_ui =
-                        ui.new_child(egui::UiBuilder::new().max_rect(warning.shrink(5.0)));
-                    warning_ui.label(RichText::new(message).size(11.0).color(if red {
-                        Color32::from_rgb(230, 140, 130)
-                    } else {
-                        Color32::from_gray(220)
-                    }));
-                }
-            });
+                    if opening < 0.5 {
+                        let drag = ui.interact(
+                            layout.base,
+                            ui.id().with("mini-strip-drag"),
+                            egui::Sense::drag(),
+                        );
+                        if drag.drag_started() {
+                            self.start_window_drag(&ctx);
+                        }
+                        let idle_rect = egui::Rect::from_center_size(
+                            egui::pos2(
+                                layout.base.center().x,
+                                layout.base.top() + IDLE_SIZE.y / 2.0,
+                            ),
+                            egui::vec2(idle_width, IDLE_SIZE.y),
+                        );
+                        let mut idle_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("mini-header")
+                                .max_rect(idle_rect.shrink2(egui::vec2(10.0, 8.0))),
+                        );
+                        idle_ui.multiply_opacity((1.0 - opening * 2.0).clamp(0.0, 1.0));
+                        self.show_idle(&mut idle_ui);
+                    }
+                    if self.motion.cards() > 0.001 {
+                        let mut gallery_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("gallery")
+                                .max_rect(layout.gallery),
+                        );
+                        self.samples.show_carousel(&mut gallery_ui, self.opacity);
+                        let preview_rect = egui::Rect::from_min_max(
+                            bounds.min + egui::vec2(10.0, 10.0),
+                            egui::pos2(bounds.right() - 10.0, layout.base.top() - 10.0),
+                        );
+                        self.samples
+                            .show_held_preview(ui, preview_rect, self.opacity);
+                        visible_regions.extend_from_slice(self.samples.visible_card_rects());
+                    }
+                    if opening <= 0.5
+                        && let Some((message, red)) = message
+                    {
+                        let warning = egui::Rect::from_min_size(
+                            layout.base.min - egui::vec2(0.0, 40.0),
+                            egui::vec2(layout.base.width(), 40.0),
+                        );
+                        visible_regions.push(warning);
+                        ui.painter().rect_filled(warning, 0, Color32::from_gray(32));
+                        let mut warning_ui =
+                            ui.new_child(egui::UiBuilder::new().max_rect(warning.shrink(5.0)));
+                        warning_ui.label(RichText::new(message).size(11.0).color(if red {
+                            Color32::from_rgb(230, 140, 130)
+                        } else {
+                            Color32::from_gray(220)
+                        }));
+                    }
+                });
+        }
         ctx.memory(|memory| {
             for layer in memory.areas().visible_layer_ids() {
                 if layer.order == egui::Order::Tooltip {
@@ -876,14 +910,20 @@ impl eframe::App for OverlayPreview {
             ctx.request_repaint();
         }
         let typing = self.search.typing();
-        let back = self.samples.back_shown();
+        let keys_in_use = if self.panel.is_some() {
+            keyboard::KeySet::EscapeOnly
+        } else if self.samples.back_shown() {
+            keyboard::KeySet::CardBack
+        } else {
+            keyboard::KeySet::All
+        };
         if let Some(keyboard) = &self.keyboard {
             keyboard.set_typing(typing);
-            keyboard.set_back(back);
+            keyboard.set_keys(keys_in_use);
         }
         if let Some(keys) = &mut self.egui_keys {
             keys.set_typing(typing);
-            keys.set_back(back);
+            keys.set_keys(keys_in_use);
         }
         if self.capture.is_some() {
             let capture_ready = self.capture_keys.is_empty()
@@ -1193,6 +1233,76 @@ impl OverlayPreview {
         tracing::info!(?transition, session = ?self.session, "Overlay session changed");
     }
 
+    fn panel_event(&mut self, ctx: &egui::Context, event: keyboard::Event) -> session::Transition {
+        match event {
+            keyboard::Event::Hotkey { focused } => {
+                self.focus_warning = (!focused).then_some(TextKey::GameOverlayFocusTakeFailed);
+                self.leave_panel(ctx);
+                self.pinned = false;
+                self.session.escape()
+            }
+            keyboard::Event::Escape => {
+                self.leave_panel(ctx);
+                session::Transition::None
+            }
+            keyboard::Event::Clicked => {
+                self.focus_warning = None;
+                self.session.clicked()
+            }
+            keyboard::Event::Deactivated => {
+                self.focus_return_pending = false;
+                if self.focus_warning == Some(TextKey::GameOverlayFocusReturnFailed) {
+                    self.focus_warning = None;
+                }
+                session::Transition::None
+            }
+            keyboard::Event::Command(_) | keyboard::Event::Search => session::Transition::None,
+        }
+    }
+
+    fn enter_panel(&mut self, ctx: &egui::Context) {
+        let zoom = OVERLAY_ZOOM * self.settings.zoom;
+        self.panel =
+            platform::enter_panel(layouts::FOCUSED_CARD_SIZE * zoom, self.settings.panel_spot);
+        if self.panel.is_none() {
+            return;
+        }
+        self.session = session::Session::Open;
+        self.focus_return_pending = false;
+        self.search.stop_typing();
+        ctx.memory_mut(|memory| memory.surrender_focus(search_id()));
+        self.pointer_completion.cancel();
+        self.samples.cancel_pointer_interaction();
+        layouts::suppress_tooltips(ctx);
+        ctx.request_repaint();
+        tracing::info!("Overlay minimized to the card");
+    }
+
+    fn leave_panel(&mut self, ctx: &egui::Context) {
+        let Some(canvas) = self.panel.take() else {
+            return;
+        };
+        platform::leave_panel(canvas);
+        platform::resize_canvas(CANVAS_SIZE * OVERLAY_ZOOM * self.settings.zoom);
+        self.pointer_completion.cancel();
+        layouts::suppress_tooltips(ctx);
+        ctx.request_repaint();
+        tracing::info!("Overlay returned from the card");
+    }
+
+    fn save_panel_spot(&mut self) {
+        let Some(spot) = platform::settle_panel() else {
+            return;
+        };
+        if self.settings.panel_spot == Some(spot) {
+            return;
+        }
+        self.settings.panel_spot = Some(spot);
+        if let Some(live) = &self.live {
+            live.link.report_panel_spot(spot);
+        }
+    }
+
     fn clear_search(&mut self, ctx: &egui::Context) {
         self.search.clear();
         ctx.memory_mut(|memory| memory.surrender_focus(search_id()));
@@ -1245,7 +1355,11 @@ impl OverlayPreview {
         if settings.zoom != old.zoom {
             let zoom = OVERLAY_ZOOM * settings.zoom;
             ctx.set_zoom_factor(zoom);
-            platform::resize_canvas(CANVAS_SIZE * zoom);
+            if self.panel.is_some() {
+                platform::place_panel(layouts::FOCUSED_CARD_SIZE * zoom, settings.panel_spot);
+            } else {
+                platform::resize_canvas(CANVAS_SIZE * zoom);
+            }
         }
         if self.live.is_some()
             && (settings.gamebanana, settings.all_characters)

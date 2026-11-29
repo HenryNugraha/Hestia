@@ -199,6 +199,8 @@ pub struct StaticPreferences {
     #[serde(default)]
     pub game_overlay_character_layout: OverlayCharacterLayout,
     #[serde(default)]
+    pub game_overlay_panel_spot: Option<[f32; 2]>,
+    #[serde(default)]
     pub window_pos: Option<[f32; 2]>,
     #[serde(default)]
     pub window_size: Option<[f32; 2]>,
@@ -307,6 +309,7 @@ impl Default for StaticPreferences {
             game_overlay_opacity_slider: true,
             game_overlay_pin_button: true,
             game_overlay_character_layout: OverlayCharacterLayout::default(),
+            game_overlay_panel_spot: None,
             window_pos: None,
             window_size: None,
             window_maximized: false,

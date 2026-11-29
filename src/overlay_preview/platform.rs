@@ -600,6 +600,194 @@ pub(super) fn resize_canvas(size: egui::Vec2) {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct WindowBounds {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[cfg(windows)]
+fn window_bounds(hwnd: windows::Win32::Foundation::HWND) -> Option<WindowBounds> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
+    Some(WindowBounds {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    })
+}
+
+#[cfg(windows)]
+fn monitor_bounds(hwnd: windows::Win32::Foundation::HWND) -> Option<WindowBounds> {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if monitor.0.is_null() || !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return None;
+    }
+    Some(WindowBounds {
+        left: info.rcMonitor.left,
+        top: info.rcMonitor.top,
+        right: info.rcMonitor.right,
+        bottom: info.rcMonitor.bottom,
+    })
+}
+
+#[cfg(windows)]
+fn window_scale(hwnd: windows::Win32::Foundation::HWND) -> f32 {
+    match unsafe { GetDpiForWindow(hwnd) } {
+        0 => 1.0,
+        dpi => dpi as f32 / 96.0,
+    }
+}
+
+#[cfg(windows)]
+fn move_window(hwnd: windows::Win32::Foundation::HWND, bounds: WindowBounds) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowPos,
+    };
+
+    if let Err(error) = unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            bounds.left,
+            bounds.top,
+            bounds.right - bounds.left,
+            bounds.bottom - bounds.top,
+            SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+        )
+    } {
+        tracing::warn!(%error, "Could not move the overlay");
+    }
+}
+
+#[cfg(windows)]
+fn keep_on_monitor(
+    monitor: WindowBounds,
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+) -> WindowBounds {
+    let left = left.min(monitor.right - width).max(monitor.left);
+    let top = top.min(monitor.bottom - height).max(monitor.top);
+    WindowBounds {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+#[cfg(windows)]
+fn panel_bounds(
+    monitor: WindowBounds,
+    spot: Option<[f32; 2]>,
+    size: egui::Vec2,
+    scale: f32,
+    gap: f32,
+) -> WindowBounds {
+    let width = (size.x * scale).round().max(1.0) as i32;
+    let height = (size.y * scale).round().max(1.0) as i32;
+    let [left, bottom] = spot
+        .filter(|spot| spot.iter().all(|value| value.is_finite()))
+        .unwrap_or([gap, gap])
+        .map(|value| (value * scale).round() as i32);
+    keep_on_monitor(
+        monitor,
+        monitor.left + left,
+        monitor.bottom - bottom - height,
+        width,
+        height,
+    )
+}
+
+#[cfg(windows)]
+fn panel_spot(monitor: WindowBounds, panel: WindowBounds, scale: f32) -> [f32; 2] {
+    [
+        (panel.left - monitor.left) as f32 / scale,
+        (monitor.bottom - panel.bottom) as f32 / scale,
+    ]
+}
+
+#[cfg(windows)]
+pub(super) fn enter_panel(size: egui::Vec2, spot: Option<[f32; 2]>) -> Option<WindowBounds> {
+    let canvas = window_bounds(overlay_window()?)?;
+    place_panel(size, spot);
+    Some(canvas)
+}
+
+#[cfg(windows)]
+pub(super) fn place_panel(size: egui::Vec2, spot: Option<[f32; 2]>) {
+    let Some(hwnd) = overlay_window() else {
+        return;
+    };
+    let Some(monitor) = monitor_bounds(hwnd) else {
+        return;
+    };
+    move_window(
+        hwnd,
+        panel_bounds(monitor, spot, size, window_scale(hwnd), BOTTOM_GAP),
+    );
+}
+
+#[cfg(windows)]
+pub(super) fn settle_panel() -> Option<[f32; 2]> {
+    let hwnd = overlay_window()?;
+    let panel = window_bounds(hwnd)?;
+    let monitor = monitor_bounds(hwnd)?;
+    let kept = keep_on_monitor(
+        monitor,
+        panel.left,
+        panel.top,
+        panel.right - panel.left,
+        panel.bottom - panel.top,
+    );
+    if kept != panel {
+        move_window(hwnd, kept);
+    }
+    Some(panel_spot(monitor, kept, window_scale(hwnd)))
+}
+
+#[cfg(windows)]
+pub(super) fn leave_panel(canvas: WindowBounds) {
+    if let Some(hwnd) = overlay_window() {
+        move_window(hwnd, canvas);
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn has_keyboard() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    overlay_window().is_some_and(|hwnd| unsafe { GetForegroundWindow() } == hwnd)
+}
+
+#[cfg(windows)]
+pub(super) fn take_keyboard() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    let Some(hwnd) = overlay_window() else {
+        return false;
+    };
+    let foreground = unsafe { GetForegroundWindow() };
+    foreground == hwnd || unsafe { take_focus(hwnd, foreground) }
+}
+
 #[cfg(windows)]
 pub(super) fn set_click_takes_keyboard(takes: bool) {
     CLICK_TAKES_KEYBOARD.store(takes, Ordering::Relaxed);
@@ -800,6 +988,32 @@ pub(super) fn resize_canvas(_: egui::Vec2) {}
 
 #[cfg(not(windows))]
 pub(super) fn set_click_takes_keyboard(_: bool) {}
+
+#[cfg(not(windows))]
+pub(super) fn enter_panel(_: egui::Vec2, _: Option<[f32; 2]>) -> Option<WindowBounds> {
+    Some(WindowBounds::default())
+}
+
+#[cfg(not(windows))]
+pub(super) fn place_panel(_: egui::Vec2, _: Option<[f32; 2]>) {}
+
+#[cfg(not(windows))]
+pub(super) fn settle_panel() -> Option<[f32; 2]> {
+    None
+}
+
+#[cfg(not(windows))]
+pub(super) fn leave_panel(_: WindowBounds) {}
+
+#[cfg(not(windows))]
+pub(super) fn has_keyboard() -> bool {
+    true
+}
+
+#[cfg(not(windows))]
+pub(super) fn take_keyboard() -> bool {
+    true
+}
 
 #[cfg(not(windows))]
 pub(super) fn return_focus() -> bool {
@@ -1159,6 +1373,47 @@ mod tests {
         let (x, y, width, height) = fit_window_to_monitor(monitor, 560, 660, 18);
         assert_eq!((x, y, width, height), (3240, 765, 560, 660));
         assert_eq!(monitor.bottom - (y + height), 18);
+    }
+
+    #[test]
+    fn a_new_panel_sits_bottom_left_and_a_saved_one_comes_back_on_screen() {
+        let monitor = WindowBounds {
+            left: 2560,
+            top: 363,
+            right: 4480,
+            bottom: 1443,
+        };
+        let size = egui::vec2(256.8, 295.2);
+        let panel = panel_bounds(monitor, None, size, 1.5, 18.0);
+        assert_eq!(
+            panel,
+            WindowBounds {
+                left: 2587,
+                top: 973,
+                right: 2972,
+                bottom: 1416,
+            }
+        );
+        assert_eq!(panel_spot(monitor, panel, 1.5), [18.0, 18.0]);
+
+        let moved = panel_bounds(monitor, Some([600.0, 200.0]), size, 1.5, 18.0);
+        assert_eq!((moved.left, moved.bottom), (3460, 1143));
+        assert_eq!(panel_spot(monitor, moved, 1.5), [600.0, 200.0]);
+
+        let off = panel_bounds(monitor, Some([5000.0, -90.0]), size, 1.5, 18.0);
+        assert_eq!(
+            off,
+            WindowBounds {
+                left: 4095,
+                top: 1000,
+                right: 4480,
+                bottom: 1443,
+            }
+        );
+        let off = panel_bounds(monitor, Some([-40.0, 9000.0]), size, 1.5, 18.0);
+        assert_eq!((off.left, off.top), (2560, 363));
+        let broken = panel_bounds(monitor, Some([f32::NAN, 0.0]), size, 1.5, 18.0);
+        assert_eq!(broken, panel);
     }
 
     #[test]

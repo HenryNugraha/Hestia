@@ -82,6 +82,7 @@ pub(crate) struct Settings {
     pub pin_button: bool,
     pub character_layout: OverlayCharacterLayout,
     pub zoom: f32,
+    pub panel_spot: Option<[f32; 2]>,
 }
 
 impl Default for Settings {
@@ -98,6 +99,7 @@ impl Default for Settings {
             pin_button: true,
             character_layout: OverlayCharacterLayout::default(),
             zoom: 1.0,
+            panel_spot: None,
         }
     }
 }
@@ -165,6 +167,10 @@ pub(crate) enum FromOverlay {
     },
     AllCharacters {
         show: bool,
+    },
+    PanelSpot {
+        left: f32,
+        bottom: f32,
     },
     Hotkeys {
         mod_id: String,
@@ -408,6 +414,7 @@ mod tests {
                     pin_button: true,
                     character_layout: OverlayCharacterLayout::Grid,
                     zoom: 1.2,
+                    panel_spot: Some([18.0, 40.5]),
                 },
                 library: library(),
                 selection: Some(Selection {
@@ -566,6 +573,10 @@ mod tests {
             FromOverlay::CancelInstall { mod_id: 6_000 },
             FromOverlay::Opacity { opacity: 64 },
             FromOverlay::AllCharacters { show: true },
+            FromOverlay::PanelSpot {
+                left: 18.0,
+                bottom: 40.5,
+            },
             FromOverlay::Hotkeys {
                 mod_id: "mod-1".into(),
             },

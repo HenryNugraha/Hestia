@@ -10,7 +10,7 @@ use egui::{
 
 mod card_keys;
 
-use card_keys::{CardKeys, Face, Side};
+use card_keys::{CardButton, CardKeys, Face, PanelButton, Side};
 
 use super::data::{Catalog, Category, Costume};
 use super::gamebanana::{self, GameBanana, InstallNews, ListKey, StatusCard};
@@ -26,7 +26,7 @@ use crate::overlay_protocol::{
 const OVERLAY_OPACITY_MIN: u8 = 50;
 const OVERLAY_OPACITY_MAX: u8 = 94;
 const CAROUSEL_HEIGHT: f32 = 266.0;
-const FOCUSED_CARD_SIZE: Vec2 = Vec2::new(214.0, 246.0);
+pub(super) const FOCUSED_CARD_SIZE: Vec2 = Vec2::new(214.0, 246.0);
 const NEIGHBOR_CARD_SIZE: Vec2 = Vec2::new(133.0, 153.0);
 const CAROUSEL_CARD_GAP: f32 = 12.0;
 const CATEGORY_STRIP_HEIGHT: f32 = 78.0;
@@ -413,6 +413,15 @@ pub(super) struct Layouts {
     new_mods: HashSet<String>,
     arrivals: Vec<String>,
     keys: CardKeys,
+    minimize_requested: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PanelFrame {
+    pub shown: bool,
+    pub returned: bool,
+    pub drag_started: bool,
+    pub drag_stopped: bool,
 }
 
 impl Layouts {
@@ -478,6 +487,7 @@ impl Layouts {
             new_mods: HashSet::new(),
             arrivals: Vec::new(),
             keys: CardKeys::default(),
+            minimize_requested: false,
         }
     }
 
@@ -1251,6 +1261,77 @@ impl Layouts {
 
     pub(super) fn back_shown(&self) -> bool {
         self.hotkeys_shown() || self.info_shown()
+    }
+
+    pub(super) fn take_minimize(&mut self) -> bool {
+        std::mem::take(&mut self.minimize_requested)
+    }
+
+    pub(super) fn show_panel(&mut self, ui: &mut Ui, overlay_opacity: u8) -> PanelFrame {
+        self.visible_card_rects.clear();
+        self.minimize_requested = false;
+        self.keys.begin_frame();
+        let focused = self.focused_mod_id();
+        self.keys.keep_focused(focused.as_deref());
+        let Some(mod_id) = focused else {
+            return PanelFrame::default();
+        };
+        let Some(Card::Own(costume)) = self.card(self.selected_category, self.carousel_focus)
+        else {
+            return PanelFrame::default();
+        };
+        let name = costume.name.clone();
+        self.keys.ask(&mod_id);
+        let now = ui.input(|input| input.time);
+        let face = self.keys.face(&mod_id, now);
+        if !face.back || !face.settled() {
+            return PanelFrame::default();
+        }
+        let rect = Rect::from_min_size(ui.max_rect().min, FOCUSED_CARD_SIZE);
+        let panel_id = ui.id().with("overlay-panel");
+        let drag = ui.interact(rect, panel_id.with("drag"), Sense::drag());
+        self.keys.scroll_with_wheel(ui);
+        let buttons = self.keys.buttons(
+            ui,
+            rect,
+            panel_id,
+            &mod_id,
+            true,
+            Some(PanelButton::Return),
+            overlay_opacity,
+        );
+        let clicked = self.keys.paint_back(
+            ui,
+            panel_id.with("key-rows"),
+            rect,
+            rect,
+            &mod_id,
+            &name,
+            Stroke::new(1.5, content_gray(232, overlay_opacity)),
+            1.0,
+            overlay_opacity,
+            false,
+            buttons,
+        );
+        self.visible_card_rects.push(rect);
+        let mut returned = false;
+        match clicked {
+            Some(CardButton::Turn(side)) if side != self.keys.side() => {
+                self.keys.toggle(&mod_id, side, now);
+                ui.ctx().request_repaint();
+            }
+            Some(CardButton::Panel) => {
+                self.keys.hold_panel_label();
+                returned = true;
+            }
+            Some(CardButton::Turn(_)) | None => {}
+        }
+        PanelFrame {
+            shown: true,
+            returned,
+            drag_started: drag.drag_started(),
+            drag_stopped: drag.drag_stopped(),
+        }
     }
 
     pub(super) fn turn_to_front(&mut self, ctx: &egui::Context, now: f64) -> bool {
@@ -2673,8 +2754,15 @@ impl Layouts {
         if let Some(mod_id) = own_focused.as_deref().filter(|_| face.back) {
             let buttons = settled
                 .then(|| {
-                    self.keys
-                        .buttons(ui, full_rect, card_id, mod_id, true, overlay_opacity)
+                    self.keys.buttons(
+                        ui,
+                        full_rect,
+                        card_id,
+                        mod_id,
+                        true,
+                        Some(PanelButton::Minimize),
+                        overlay_opacity,
+                    )
                 })
                 .flatten();
             let clicked = self.keys.paint_back(
@@ -2690,10 +2778,18 @@ impl Layouts {
                 self.row == Row::Mods,
                 buttons,
             );
-            let side =
-                clicked.or_else(|| (settled && response.clicked()).then(|| self.keys.side()));
-            if let Some(side) = side {
-                self.keys.toggle(mod_id, side, now);
+            let action = clicked.or_else(|| {
+                (settled && response.clicked()).then(|| CardButton::Turn(self.keys.side()))
+            });
+            match action {
+                Some(CardButton::Turn(side)) => self.keys.toggle(mod_id, side, now),
+                Some(CardButton::Panel) => {
+                    self.keys.hold_panel_label();
+                    self.minimize_requested = true;
+                }
+                None => {}
+            }
+            if action.is_some() {
                 ui.ctx().request_repaint();
             }
             return;
@@ -2702,8 +2798,15 @@ impl Layouts {
             .as_deref()
             .filter(|_| settled)
             .and_then(|mod_id| {
-                self.keys
-                    .buttons(ui, visual_rect, card_id, mod_id, false, overlay_opacity)
+                self.keys.buttons(
+                    ui,
+                    visual_rect,
+                    card_id,
+                    mod_id,
+                    false,
+                    None,
+                    overlay_opacity,
+                )
             });
         let image_rect = visual_rect.shrink(1.0);
         let texture = self.texture_for(ui, image.as_deref());
@@ -2851,10 +2954,8 @@ impl Layouts {
             paint_gamebanana_badge(ui, visual_rect, focused, installed, reveal, overlay_opacity);
         }
         if new {
-            let (room, shown) = buttons
-                .as_ref()
-                .map_or((0.0, 1.0), |buttons| (buttons.room(), 1.0 - buttons.open()));
-            paint_new_tag(ui, visual_rect, room, reveal * shown, overlay_opacity);
+            let room = buttons.as_ref().map_or(0.0, |buttons| buttons.room());
+            paint_new_tag(ui, visual_rect, room, reveal, overlay_opacity);
         }
         if let Some((galley, color, bar)) = status {
             let position = egui::pos2(
@@ -2873,7 +2974,8 @@ impl Layouts {
             }
         }
         if let Some(buttons) = buttons
-            && let Some(side) = self.keys.paint_buttons(ui, buttons, overlay_opacity)
+            && let Some(CardButton::Turn(side)) =
+                self.keys.paint_buttons(ui, buttons, overlay_opacity)
             && let Some(mod_id) = own_focused
         {
             self.keys.toggle(&mod_id, side, now);

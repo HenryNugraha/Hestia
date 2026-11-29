@@ -1065,4 +1065,6 @@ const RU_RU: [&str; TEXT_KEY_COUNT] = [
     "Вывести Hestia на передний план", // SettingsOneClickArrivalFront
     "Оставить Hestia как есть", // SettingsOneClickArrivalStay
     "Когда вы используете установку в 1 клик на GameBanana при открытой Hestia, она либо выходит на передний план, либо остаётся как есть. В любом случае Hestia сразу займётся модом.", // SettingsOneClickArrivalTooltip
+    "Свернуть", // GameOverlayMinimize
+    "Развернуть", // GameOverlayReturn
 ];

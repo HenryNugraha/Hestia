@@ -1066,4 +1066,6 @@ const ID_ID: [&str; TEXT_KEY_COUNT] = [
     "Bawa Hestia ke depan", // SettingsOneClickArrivalFront
     "Biarkan Hestia di tempatnya", // SettingsOneClickArrivalStay
     "Saat kamu memakai instal 1-klik di GameBanana sementara Hestia terbuka, Hestia akan muncul di depan atau tetap di tempatnya. Apa pun pilihannya, Hestia langsung memproses mod itu.", // SettingsOneClickArrivalTooltip
+    "Perkecil", // GameOverlayMinimize
+    "Kembalikan", // GameOverlayReturn
 ];

@@ -151,6 +151,10 @@ impl Link {
     pub(super) fn report_all_characters(&self, show: bool) {
         let _ = self.outbox.send(FromOverlay::AllCharacters { show });
     }
+
+    pub(super) fn report_panel_spot(&self, [left, bottom]: [f32; 2]) {
+        let _ = self.outbox.send(FromOverlay::PanelSpot { left, bottom });
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

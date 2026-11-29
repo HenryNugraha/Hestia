@@ -158,7 +158,33 @@ const HOTKEY: u32 = 0;
 
 thread_local! {
     static HOTKEY_KEYS: Cell<OverlayHotkey> = const { Cell::new(OverlayHotkey::DEFAULT) };
-    static BACK: Cell<bool> = const { Cell::new(false) };
+    static KEY_SET: Cell<KeySet> = const { Cell::new(KeySet::All) };
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum KeySet {
+    #[default]
+    All,
+    CardBack,
+    EscapeOnly,
+}
+
+impl KeySet {
+    const fn tracked(self) -> Mask {
+        match self {
+            Self::All => Mask::MAX,
+            Self::CardBack => BACK_KEYS,
+            Self::EscapeOnly => ESCAPE_ONLY_KEYS,
+        }
+    }
+
+    const fn plain(self) -> Mask {
+        match self {
+            Self::All => 0,
+            Self::CardBack => PLAIN_BACK_KEYS,
+            Self::EscapeOnly => bit(vk::ESCAPE),
+        }
+    }
 }
 
 pub(super) fn set_hotkey(hotkey: OverlayHotkey) {
@@ -193,11 +219,14 @@ const MODIFIER_KEYS: Mask =
 const PLAIN_BACK_KEYS: Mask =
     bit(vk::W) | bit(vk::A) | bit(vk::S) | bit(vk::D) | bit(vk::SPACE) | bit(vk::ESCAPE);
 
-const BACK_KEYS: Mask =
-    PLAIN_BACK_KEYS | bit(HOTKEY) | bit(vk::F10) | MODIFIER_KEYS | WINDOWS_KEYS;
+const KEPT_KEYS: Mask = bit(HOTKEY) | bit(vk::F10) | MODIFIER_KEYS | WINDOWS_KEYS;
+
+const BACK_KEYS: Mask = PLAIN_BACK_KEYS | KEPT_KEYS;
+
+const ESCAPE_ONLY_KEYS: Mask = bit(vk::ESCAPE) | KEPT_KEYS;
 
 fn tracked(index: usize) -> bool {
-    !BACK.get() || BACK_KEYS & (1 << index) != 0
+    KEY_SET.get().tracked() & (1 << index) != 0
 }
 
 fn slot(key: u32) -> Option<(usize, Role)> {
@@ -209,7 +238,7 @@ fn slot(key: u32) -> Option<(usize, Role)> {
 }
 
 fn lends_plain_key(index: usize, pressed: bool, lent: bool, held: bool, modifiers: bool) -> bool {
-    BACK.get() && PLAIN_BACK_KEYS & (1 << index) != 0 && (lent || (pressed && !held && modifiers))
+    KEY_SET.get().plain() & (1 << index) != 0 && (lent || (pressed && !held && modifiers))
 }
 
 #[cfg(any(windows, test))]
@@ -278,7 +307,6 @@ fn egui_vk(key: egui::Key) -> Option<u32> {
 #[derive(Default)]
 pub(super) struct EguiKeys {
     typing: bool,
-    back: bool,
     held: Mask,
     passed: Mask,
     events: Vec<Event>,
@@ -314,13 +342,10 @@ impl EguiKeys {
         self.typing = typing;
     }
 
-    pub(super) fn set_back(&mut self, back: bool) {
-        BACK.set(back);
-        if back && !self.back {
-            self.held &= BACK_KEYS;
-            self.passed &= BACK_KEYS;
-        }
-        self.back = back;
+    pub(super) fn set_keys(&mut self, keys: KeySet) {
+        KEY_SET.set(keys);
+        self.held &= keys.tracked();
+        self.passed &= keys.tracked();
     }
 
     fn key(&mut self, key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> bool {
@@ -422,7 +447,6 @@ struct Router {
     ours: Mask,
     passed: Mask,
     typing: bool,
-    back: bool,
     next_repeat: [Option<Instant>; KEYS.len()],
     events: VecDeque<Event>,
 }
@@ -435,7 +459,6 @@ impl Default for Router {
             ours: 0,
             passed: 0,
             typing: false,
-            back: false,
             next_repeat: [None; KEYS.len()],
             events: VecDeque::new(),
         }
@@ -456,24 +479,21 @@ impl Router {
         self.reset(0, 0);
     }
 
-    fn set_back(&mut self, back: bool) -> Vec<u32> {
+    fn set_keys(&mut self, keys: KeySet) -> Vec<u32> {
         let mut dropped = Vec::new();
-        if back && !self.back {
-            for (index, &(key, _)) in KEYS.iter().enumerate() {
-                let mask: Mask = 1 << index;
-                if BACK_KEYS & mask != 0 {
-                    continue;
-                }
-                if self.down & mask != 0 {
-                    dropped.push(key);
-                }
-                self.down &= !mask;
-                self.ours &= !mask;
-                self.passed &= !mask;
-                self.next_repeat[index] = None;
+        for (index, &(key, _)) in KEYS.iter().enumerate() {
+            let mask: Mask = 1 << index;
+            if keys.tracked() & mask != 0 {
+                continue;
             }
+            if self.down & mask != 0 {
+                dropped.push(key);
+            }
+            self.down &= !mask;
+            self.ours &= !mask;
+            self.passed &= !mask;
+            self.next_repeat[index] = None;
         }
-        self.back = back;
         dropped
     }
 
@@ -874,11 +894,11 @@ impl Keyboard {
         let _ = typing;
     }
 
-    pub(super) fn set_back(&self, back: bool) {
-        BACK.set(back);
+    pub(super) fn set_keys(&self, keys: KeySet) {
+        KEY_SET.set(keys);
         #[cfg(windows)]
         with_shared(|shared| {
-            let dropped = shared.router.set_back(back);
+            let dropped = shared.router.set_keys(keys);
             shared.lender.hold_back(dropped);
         });
     }
@@ -1017,8 +1037,8 @@ mod tests {
     fn a_cards_back_keeps_only_its_keys_and_the_game_gets_the_rest() {
         let now = Instant::now();
         let mut router = Router::default();
-        BACK.set(true);
-        router.set_back(true);
+        KEY_SET.set(KeySet::CardBack);
+        router.set_keys(KeySet::CardBack);
         for key in [
             vk::ESCAPE,
             vk::W,
@@ -1056,9 +1076,75 @@ mod tests {
         }
         assert!(drain(&mut router).is_empty());
 
-        BACK.set(false);
-        router.set_back(false);
+        KEY_SET.set(KeySet::All);
+        router.set_keys(KeySet::All);
         assert!(consumes(vk::UP) && consumes(vk::R) && consumes(vk::TAB));
+    }
+
+    #[test]
+    fn a_minimized_card_keeps_only_escape_and_the_game_gets_the_rest() {
+        let now = Instant::now();
+        let mut router = Router::default();
+        router.key(vk::W, true, now);
+        router.key(vk::ESCAPE, true, now);
+        drain(&mut router);
+        KEY_SET.set(KeySet::EscapeOnly);
+        assert_eq!(router.set_keys(KeySet::EscapeOnly), vec![vk::W]);
+        assert_eq!(router.down, bit(vk::ESCAPE));
+        router.key(vk::ESCAPE, false, now);
+        for key in [
+            vk::ESCAPE,
+            vk::H,
+            vk::LMENU,
+            vk::LCONTROL,
+            vk::RSHIFT,
+            vk::F10,
+        ] {
+            assert!(consumes(key), "{key:#x}");
+        }
+        for key in [
+            vk::W,
+            vk::A,
+            vk::S,
+            vk::D,
+            vk::SPACE,
+            vk::UP,
+            vk::Q,
+            vk::E,
+            vk::Z,
+            vk::C,
+            vk::X,
+            vk::R,
+            vk::I,
+            vk::RETURN,
+            vk::TAB,
+            vk::F,
+        ] {
+            assert!(!consumes(key), "{key:#x}");
+            assert!(!router.key(key, true, now));
+            assert!(!router.key(key, false, now));
+        }
+        assert!(drain(&mut router).is_empty());
+        assert!(router.key(vk::ESCAPE, true, now));
+        assert_eq!(drain(&mut router), vec![Event::Escape]);
+        router.key(vk::ESCAPE, false, now);
+
+        let index = |key| bit(key).trailing_zeros() as usize;
+        assert!(lends_plain_key(index(vk::ESCAPE), true, false, false, true));
+        assert!(!lends_plain_key(
+            index(vk::ESCAPE),
+            true,
+            false,
+            false,
+            false
+        ));
+        assert!(!lends_plain_key(index(vk::W), true, false, false, true));
+
+        KEY_SET.set(KeySet::CardBack);
+        assert!(router.set_keys(KeySet::CardBack).is_empty());
+        assert!(consumes(vk::W) && !consumes(vk::R));
+        KEY_SET.set(KeySet::All);
+        assert!(router.set_keys(KeySet::All).is_empty());
     }
 
     #[test]
@@ -1067,8 +1153,8 @@ mod tests {
         let mut router = Router::default();
         router.key(vk::R, true, now);
         router.key(vk::W, true, now);
-        BACK.set(true);
-        assert_eq!(router.set_back(true), vec![vk::R]);
+        KEY_SET.set(KeySet::CardBack);
+        assert_eq!(router.set_keys(KeySet::CardBack), vec![vk::R]);
         assert_eq!(router.down, bit(vk::W));
         assert!(!router.busy(bit(vk::R)));
         let mut lender = Lender::default();
@@ -1077,15 +1163,15 @@ mod tests {
         lender.release(vk::R, now);
         lender.release(vk::UP, now);
         assert_eq!(lender.press(vk::UP, false), Some(Title::Lend));
-        assert!(router.set_back(true).is_empty());
-        BACK.set(false);
-        assert!(router.set_back(false).is_empty());
+        assert!(router.set_keys(KeySet::CardBack).is_empty());
+        KEY_SET.set(KeySet::All);
+        assert!(router.set_keys(KeySet::All).is_empty());
     }
 
     #[test]
     fn a_cards_back_lends_its_keys_with_a_modifier() {
         let index = |key| bit(key).trailing_zeros() as usize;
-        BACK.set(true);
+        KEY_SET.set(KeySet::CardBack);
         for key in [vk::W, vk::A, vk::S, vk::D, vk::SPACE, vk::ESCAPE] {
             assert!(lends_plain_key(index(key), true, false, false, true));
             assert!(!lends_plain_key(index(key), true, false, false, false));
@@ -1096,7 +1182,7 @@ mod tests {
         }
         assert!(!lends_plain_key(index(HOTKEY), true, false, false, true));
         assert!(!lends_plain_key(index(vk::LMENU), true, false, false, true));
-        BACK.set(false);
+        KEY_SET.set(KeySet::All);
         assert!(!lends_plain_key(index(vk::W), true, false, false, true));
     }
 
@@ -1109,7 +1195,7 @@ mod tests {
             tap(&mut keys, Key::ArrowUp, Modifiers::NONE),
             (vec![command(Command::Row(-1))], false)
         );
-        keys.set_back(true);
+        keys.set_keys(KeySet::CardBack);
         assert_eq!(
             tap(&mut keys, Key::ArrowUp, Modifiers::NONE),
             (Vec::new(), true)
@@ -1132,7 +1218,25 @@ mod tests {
             tap(&mut keys, Key::H, Modifiers::ALT),
             (vec![Event::Hotkey { focused: true }], false)
         );
-        keys.set_back(false);
+        keys.set_keys(KeySet::EscapeOnly);
+        assert_eq!(tap(&mut keys, Key::W, Modifiers::NONE), (Vec::new(), true));
+        assert_eq!(
+            tap(&mut keys, Key::Space, Modifiers::NONE),
+            (Vec::new(), true)
+        );
+        assert_eq!(
+            tap(&mut keys, Key::Escape, Modifiers::NONE),
+            (vec![Event::Escape], false)
+        );
+        assert_eq!(
+            tap(&mut keys, Key::Escape, Modifiers::CTRL),
+            (Vec::new(), true)
+        );
+        assert_eq!(
+            tap(&mut keys, Key::H, Modifiers::ALT),
+            (vec![Event::Hotkey { focused: true }], false)
+        );
+        keys.set_keys(KeySet::All);
         assert_eq!(
             tap(&mut keys, Key::R, Modifiers::NONE),
             (vec![command(Command::Flip)], false)
@@ -1837,7 +1941,7 @@ mod tests {
         assert!(key_message(message(vk::Q, true), || None));
         assert_eq!(keyboard.drain(), vec![command(Command::Mod(-1))]);
 
-        keyboard.set_back(true);
+        keyboard.set_keys(KeySet::CardBack);
         assert!(!key_message(message(vk::Q, true), || None));
         assert!(!key_message(message(vk::Q, false), || None));
         assert!(key_message(message(vk::W, true), || None));
@@ -1849,7 +1953,14 @@ mod tests {
         assert!(key_message(message(vk::LMENU, false), || None));
         assert!(!key_message(message(vk::W, false), || None));
         assert!(keyboard.drain().is_empty());
-        keyboard.set_back(false);
+
+        keyboard.set_keys(KeySet::EscapeOnly);
+        assert!(!key_message(message(vk::W, true), || None));
+        assert!(!key_message(message(vk::W, false), || None));
+        assert!(key_message(message(vk::ESCAPE, true), || None));
+        assert!(key_message(message(vk::ESCAPE, false), || None));
+        assert_eq!(keyboard.drain(), vec![Event::Escape]);
+        keyboard.set_keys(KeySet::All);
 
         drop(keyboard);
         assert!(!installed());
