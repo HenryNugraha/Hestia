@@ -426,13 +426,16 @@ struct OverlayProcess {
 }
 
 enum OverlayReadRequest {
-    Hotkeys(
-        String,
-        PathBuf,
-        HashMap<String, String>,
-        HashMap<String, String>,
-    ),
+    Hotkeys(OverlayHotkeysDraft),
     Info(OverlayInfoDraft),
+}
+
+struct OverlayHotkeysDraft {
+    mod_id: String,
+    root: PathBuf,
+    values: HashMap<String, String>,
+    translations: HashMap<String, String>,
+    pressable: bool,
 }
 
 struct OverlayInfoDraft {
@@ -590,19 +593,8 @@ impl OverlayProcess {
         });
     }
 
-    fn send_hotkeys(
-        &self,
-        mod_id: String,
-        root: PathBuf,
-        values: HashMap<String, String>,
-        translations: HashMap<String, String>,
-    ) {
-        let _ = self.reads.send(OverlayReadRequest::Hotkeys(
-            mod_id,
-            root,
-            values,
-            translations,
-        ));
+    fn send_hotkeys(&self, draft: OverlayHotkeysDraft) {
+        let _ = self.reads.send(OverlayReadRequest::Hotkeys(draft));
     }
 
     fn send_info(&self, draft: OverlayInfoDraft) {
@@ -700,27 +692,33 @@ fn write_to_overlay(outbox: &OverlayOutbox, mut stdin: std::process::ChildStdin)
 
 fn read_mods(outbox: &OverlayOutbox, requests: &std::sync::mpsc::Receiver<OverlayReadRequest>) {
     for request in requests {
-        let (mod_id, root, values, translations) = match request {
-            OverlayReadRequest::Hotkeys(mod_id, root, values, translations) => {
-                (mod_id, root, values, translations)
-            }
+        let draft = match request {
+            OverlayReadRequest::Hotkeys(draft) => draft,
             OverlayReadRequest::Info(draft) => {
                 outbox.send(overlay_protocol::ToOverlay::Info(draft.resolve()));
                 continue;
             }
         };
-        let rows = hotkeys_list_rows(&parse_mod_config_inis(&root));
+        let rows = hotkeys_list_rows(&parse_mod_config_inis(&draft.root));
         let hotkeys = rows
             .iter()
             .map(|row| overlay_protocol::ModHotkey {
                 key: row.key.clone(),
-                label: translations.get(&row.label).unwrap_or(&row.label).clone(),
+                label: draft
+                    .translations
+                    .get(&row.label)
+                    .unwrap_or(&row.label)
+                    .clone(),
                 raw: row.raw_key.clone(),
-                unavailable: hotkey_row_unavailable(row, &rows, &values),
+                unavailable: draft.pressable && hotkey_row_unavailable(row, &rows, &draft.values),
             })
             .collect();
         outbox.send(overlay_protocol::ToOverlay::Hotkeys(
-            overlay_protocol::ModHotkeys { mod_id, hotkeys },
+            overlay_protocol::ModHotkeys {
+                mod_id: draft.mod_id,
+                hotkeys,
+                pressable: draft.pressable,
+            },
         ));
     }
 }

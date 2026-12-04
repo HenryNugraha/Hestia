@@ -91,6 +91,7 @@ pub(super) fn sample_hotkeys(mod_id: &str) -> ModHotkeys {
                 unavailable: false,
             })
             .collect(),
+        pressable: true,
     }
 }
 

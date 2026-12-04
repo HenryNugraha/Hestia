@@ -212,6 +212,13 @@ impl HestiaApp {
                 .is_some_and(|status| status.autosave_interval_matches())
     }
 
+    fn xxmi_d3dx_fully_configured_for_game(&self, game: &GameInstall) -> bool {
+        game.is_xxmi()
+            && self
+                .current_d3dx_reload_status_for_game(game)
+                .is_some_and(|status| status.healthy())
+    }
+
     fn xxmi_reload_enabled_for_game(&self, game: &GameInstall, trigger: ReloadHotkeyTrigger) -> bool {
         game.is_xxmi()
             && self.xxmi_reload_hotkey_capable_for_game(game)

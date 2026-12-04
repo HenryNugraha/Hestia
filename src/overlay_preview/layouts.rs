@@ -1653,8 +1653,10 @@ impl Layouts {
             mods,
             exclusive: if reading {
                 self.keys.info_sources(&focused.id) > 1
+            } else if pressing {
+                self.keys.pressable(&focused.id)
             } else {
-                pressing || !(focused.active && (loose || active_count == 1))
+                !(focused.active && (loose || active_count == 1))
             },
             toggle: true,
             space: if pressing {

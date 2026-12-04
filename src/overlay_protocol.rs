@@ -235,6 +235,8 @@ pub(crate) struct Pictures {
 pub(crate) struct ModHotkeys {
     pub mod_id: String,
     pub hotkeys: Vec<ModHotkey>,
+    #[serde(default)]
+    pub pressable: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -493,6 +495,7 @@ mod tests {
                     raw: "ctrl VK_H".into(),
                     unavailable: true,
                 }],
+                pressable: true,
             }),
             ToOverlay::Info(ModInfo {
                 mod_id: "mod-1".into(),

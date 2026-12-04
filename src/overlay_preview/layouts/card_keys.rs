@@ -1,6 +1,6 @@
 mod info;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use egui::{
@@ -172,6 +172,7 @@ struct Lit {
 #[derive(Default)]
 pub(super) struct CardKeys {
     hotkeys: HashMap<String, Vec<ModHotkey>>,
+    pressable: HashSet<String>,
     info: info::CardInfo,
     asked: HashMap<String, u64>,
     library: u64,
@@ -217,7 +218,16 @@ impl CardKeys {
         {
             flip.selected = flip.selected.min(answer.hotkeys.len().saturating_sub(1));
         }
+        if answer.pressable {
+            self.pressable.insert(answer.mod_id.clone());
+        } else {
+            self.pressable.remove(&answer.mod_id);
+        }
         self.hotkeys.insert(answer.mod_id, answer.hotkeys);
+    }
+
+    pub(super) fn pressable(&self, mod_id: &str) -> bool {
+        self.pressable.contains(mod_id)
     }
 
     pub(super) fn receive_info(&mut self, answer: ModInfo) {
@@ -363,11 +373,16 @@ impl CardKeys {
         let Some(flip) = self.flip.as_mut().filter(|flip| flip.back) else {
             return false;
         };
-        if flip.side == Side::Info {
+        let step = match flip.side {
+            Side::Info => Some(info::STEP_LINES),
+            Side::Keys if !self.pressable.contains(&flip.mod_id) => Some(1),
+            Side::Keys => None,
+        };
+        if let Some(step) = step {
             let scroll = if direction > 0 {
-                (flip.scroll + info::STEP_LINES).min(self.hidden_rows)
+                (flip.scroll + step).min(self.hidden_rows)
             } else {
-                flip.scroll.saturating_sub(info::STEP_LINES)
+                flip.scroll.saturating_sub(step)
             };
             let moved = scroll != flip.scroll;
             flip.scroll = scroll;
@@ -401,6 +416,9 @@ impl CardKeys {
     }
 
     fn press(&mut self, mod_id: String, index: usize, now: f64) {
+        if !self.pressable.contains(&mod_id) {
+            return;
+        }
         let Some(row) = self
             .hotkeys
             .get(&mod_id)
@@ -760,6 +778,7 @@ impl CardKeys {
             .get(mod_id)
             .map(Vec::as_slice)
             .unwrap_or_default();
+        let pressable = self.pressable.contains(mod_id);
         let fit = ((list.height() / ROW_HEIGHT).floor() as usize).max(1);
         let hidden = rows.len().saturating_sub(fit);
         if settled {
@@ -768,7 +787,10 @@ impl CardKeys {
         }
         let (first, selected) = self.flip.as_mut().map_or((0, None), |flip| {
             flip.scroll = flip.scroll.min(hidden);
-            (flip.scroll, selecting.then_some(flip.selected))
+            (
+                flip.scroll,
+                (selecting && pressable).then_some(flip.selected),
+            )
         });
         let mut clicked_row = None;
         let mut lit_moving = false;
@@ -794,7 +816,7 @@ impl CardKeys {
                 egui::pos2(list.min.x - 4.0, y - ROW_HEIGHT * 0.5),
                 egui::pos2(list.min.x + room, y + ROW_HEIGHT * 0.5),
             );
-            let hovered = settled && !row.unavailable && {
+            let hovered = settled && pressable && !row.unavailable && {
                 let response = ui
                     .interact(row_rect, id.with(index), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1000,6 +1022,7 @@ mod tests {
                     unavailable: false,
                 })
                 .collect(),
+            pressable: true,
         }
     }
 
@@ -1239,6 +1262,29 @@ mod tests {
         assert!(keys.take_requests().is_empty());
         assert!(keys.presses.is_empty());
         keys.select(-1);
+        keys.press_selected(1.0);
+        assert_eq!(keys.take_requests().len(), 1);
+    }
+
+    #[test]
+    fn a_list_hestia_cannot_press_only_scrolls() {
+        let mut keys = CardKeys::default();
+        let mut hotkeys = answer("some", 4);
+        hotkeys.pressable = false;
+        keys.receive(hotkeys);
+        keys.toggle("some", Side::Keys, 0.0);
+        keys.take_requests();
+        keys.fit = 2;
+        keys.hidden_rows = 2;
+        assert!(keys.select(1));
+        assert!(keys.select(1));
+        assert!(!keys.select(1));
+        let flip = keys.flip.as_ref().unwrap();
+        assert_eq!((flip.selected, flip.scroll), (0, 2));
+        keys.press_selected(1.0);
+        assert!(keys.take_requests().is_empty());
+        assert!(keys.presses.is_empty());
+        keys.receive(answer("some", 4));
         keys.press_selected(1.0);
         assert_eq!(keys.take_requests().len(), 1);
     }

@@ -254,11 +254,9 @@ impl HestiaApp {
                         .hotkey_labels
                         .insert(mod_id.clone(), labels);
                 }
-                let values = self.cached_hotkey_values(&mod_id);
-                let translations = self.game_overlay_hotkey_translations(&mod_id);
                 if let Some(process) = &self.game_overlay.process {
-                    self.game_overlay.hotkey_mods.insert(mod_id.clone());
-                    process.send_hotkeys(mod_id, entry.root_path, values, translations);
+                    process.send_hotkeys(self.game_overlay_hotkeys_draft(&entry));
+                    self.game_overlay.hotkey_mods.insert(mod_id);
                 }
             }
             for (mod_id, opened) in infos {
@@ -357,7 +355,7 @@ impl HestiaApp {
         if !game.is_xxmi() || !self.game_process_running(&game) {
             return Err(not_sent());
         }
-        if !self.xxmi_reload_hotkey_capable_for_game(&game) {
+        if !self.xxmi_d3dx_fully_configured_for_game(&game) {
             return Err(text.get(TextKey::GameOverlayHotkeyNotAllowed).to_owned());
         }
         if self.other_running_xxmi_game(&game).is_some() {
@@ -406,12 +404,19 @@ impl HestiaApp {
             return;
         }
         if let Some(entry) = self.state.mods.iter().find(|entry| entry.id == mod_id) {
-            process.send_hotkeys(
-                mod_id.to_owned(),
-                entry.root_path.clone(),
-                self.cached_hotkey_values(mod_id),
-                self.game_overlay_hotkey_translations(mod_id),
-            );
+            process.send_hotkeys(self.game_overlay_hotkeys_draft(entry));
+        }
+    }
+
+    fn game_overlay_hotkeys_draft(&self, entry: &ModEntry) -> OverlayHotkeysDraft {
+        OverlayHotkeysDraft {
+            mod_id: entry.id.clone(),
+            root: entry.root_path.clone(),
+            values: self.cached_hotkey_values(&entry.id),
+            translations: self.game_overlay_hotkey_translations(&entry.id),
+            pressable: self
+                .game_for_mod(entry)
+                .is_some_and(|game| self.xxmi_d3dx_fully_configured_for_game(&game)),
         }
     }
 
