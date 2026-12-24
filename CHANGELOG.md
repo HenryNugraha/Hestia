@@ -1,18 +1,21 @@
 # Changelog
 
-## [1.10.2-alpha] - 2026-xx-xx
+## [1.10.2] - 2026-12-24
 
 ### Added
 - Added minimize button on the overlay window.
 
 ### Fixed
 - Fixed frameworks installed by Hestia (e.g., EFMITTL) being treated as manually installed, which caused newer copies from outfit mods to be skipped.
+- Fixed a bug where pressing mod hotkeys would conflict with Hestia's own hotkeys.
+- Fixed a bug that caused tasks to be labeled with the wrong game.
 
 ### Changed
 - Polished the overlay window behavior.
 - Overlay window now shows the translated description when possible.
 - Changed the default behavior of update checking on disabled and archived mods to on.
 - Now scans mods for update every hour while Hestia is open.
+- Increased scrolling speed on the character list of the overlay window.
 
 ## [1.10.1] - 2026-11-15
 

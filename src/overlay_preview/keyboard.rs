@@ -91,6 +91,10 @@ const TITLE_LINGER: Duration = Duration::from_millis(200);
 const TITLE_CHECK: Duration = Duration::from_millis(50);
 #[cfg(any(windows, test))]
 const REPEAT_INTERVAL: Duration = Duration::from_millis(120);
+#[cfg(any(windows, test))]
+const CATEGORY_REPEAT_SPEEDUP: Duration = Duration::from_millis(5);
+#[cfg(any(windows, test))]
+const CATEGORY_FASTEST_REPEAT: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy)]
 enum Role {
@@ -441,13 +445,40 @@ impl KeyMessage {
 }
 
 #[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug)]
+struct Repeat {
+    at: Instant,
+    done: u32,
+}
+
+#[cfg(any(windows, test))]
+impl Repeat {
+    fn next(self, now: Instant, moves_characters: bool) -> Self {
+        if !moves_characters {
+            return Self {
+                at: now + REPEAT_INTERVAL,
+                done: 0,
+            };
+        }
+        let interval = REPEAT_INTERVAL
+            .saturating_sub(CATEGORY_REPEAT_SPEEDUP * self.done)
+            .max(CATEGORY_FASTEST_REPEAT);
+        Self {
+            at: now + interval,
+            done: self.done + 1,
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
 #[derive(Debug)]
 struct Router {
     down: Mask,
     ours: Mask,
     passed: Mask,
     typing: bool,
-    next_repeat: [Option<Instant>; KEYS.len()],
+    on_characters_row: bool,
+    next_repeat: [Option<Repeat>; KEYS.len()],
     events: VecDeque<Event>,
 }
 
@@ -459,6 +490,7 @@ impl Default for Router {
             ours: 0,
             passed: 0,
             typing: false,
+            on_characters_row: false,
             next_repeat: [None; KEYS.len()],
             events: VecDeque::new(),
         }
@@ -533,9 +565,15 @@ impl Router {
                 && swallow
                 && !chord
                 && !(self.typing && types(key))
-                && self.next_repeat[index].is_some_and(|at| now >= at)
+                && let Some(repeat) = self.next_repeat[index]
+                && now >= repeat.at
             {
-                self.next_repeat[index] = Some(now + REPEAT_INTERVAL);
+                let moves_characters = match command {
+                    Command::Category(_) => true,
+                    Command::Move(_) => self.on_characters_row,
+                    _ => false,
+                };
+                self.next_repeat[index] = Some(repeat.next(now, moves_characters));
                 self.push(Event::Command(command));
             }
             return swallow;
@@ -553,7 +591,10 @@ impl Router {
             return false;
         }
         if let Role::Navigate(_) = role {
-            self.next_repeat[index] = Some(now + REPEAT_DELAY);
+            self.next_repeat[index] = Some(Repeat {
+                at: now + REPEAT_DELAY,
+                done: 0,
+            });
         }
         if let Some(event) = role.event(self.down & SHIFT_KEYS != 0) {
             self.push(event);
@@ -892,6 +933,13 @@ impl Keyboard {
         with_shared(|shared| shared.router.typing = typing);
         #[cfg(not(windows))]
         let _ = typing;
+    }
+
+    pub(super) fn set_on_characters_row(&self, on_characters_row: bool) {
+        #[cfg(windows)]
+        with_shared(|shared| shared.router.on_characters_row = on_characters_row);
+        #[cfg(not(windows))]
+        let _ = on_characters_row;
     }
 
     pub(super) fn set_keys(&self, keys: KeySet) {
@@ -1352,6 +1400,77 @@ mod tests {
         router.key(vk::D, true, after(start, 1001));
         router.key(vk::D, true, after(start, 1002));
         assert_eq!(drain(&mut router), vec![command(Command::Move(1))]);
+    }
+
+    fn hold(router: &mut Router, key: u32, start: Instant, ms: u64) -> Vec<u64> {
+        let moves = (0..ms)
+            .filter(|&at| {
+                router.key(key, true, after(start, at));
+                !drain(router).is_empty()
+            })
+            .collect::<Vec<_>>();
+        router.key(key, false, after(start, ms));
+        moves.windows(2).map(|pair| pair[1] - pair[0]).collect()
+    }
+
+    #[test]
+    fn holding_a_character_key_speeds_up_until_it_is_released() {
+        let start = Instant::now();
+        let mut router = Router {
+            on_characters_row: true,
+            ..Router::default()
+        };
+        for key in [vk::Z, vk::C, vk::A, vk::D, vk::LEFT, vk::RIGHT] {
+            let gaps = hold(&mut router, key, start, 3000);
+            assert_eq!(gaps[..4], [300, 120, 115, 110]);
+            assert!(gaps.windows(2).all(|pair| pair[1] <= pair[0]));
+            assert_eq!(gaps.last(), Some(&50));
+            assert_eq!(
+                hold(&mut router, key, after(start, 3001), 500),
+                [300, 120],
+                "a new press starts slowly again"
+            );
+        }
+    }
+
+    #[test]
+    fn holding_a_key_on_the_mods_row_keeps_one_speed() {
+        let start = Instant::now();
+        let mut router = Router::default();
+        for key in [vk::A, vk::D, vk::LEFT, vk::RIGHT, vk::Q, vk::E] {
+            let gaps = hold(&mut router, key, start, 3000);
+            assert!(gaps[1..].iter().all(|&gap| gap == 120));
+        }
+        assert_eq!(hold(&mut router, vk::C, start, 3000).last(), Some(&50));
+
+        router.on_characters_row = true;
+        for key in [vk::Q, vk::E] {
+            let gaps = hold(&mut router, key, start, 3000);
+            assert!(gaps[1..].iter().all(|&gap| gap == 120));
+        }
+    }
+
+    #[test]
+    fn leaving_the_characters_row_slows_a_held_key_down() {
+        let start = Instant::now();
+        let mut router = Router {
+            on_characters_row: true,
+            ..Router::default()
+        };
+        let mut moves = Vec::new();
+        for at in 0..4000 {
+            router.on_characters_row = at < 3000;
+            router.key(vk::D, true, after(start, at));
+            if !drain(&mut router).is_empty() {
+                moves.push(at);
+            }
+        }
+        let gaps = moves
+            .windows(2)
+            .filter(|pair| pair[0] >= 3000)
+            .map(|pair| pair[1] - pair[0])
+            .collect::<Vec<_>>();
+        assert!(!gaps.is_empty() && gaps.iter().all(|&gap| gap == 120));
     }
 
     #[test]

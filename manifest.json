@@ -1,12 +1,12 @@
 {
   "app": "hestia",
-  "version": "1.10.1",
+  "version": "1.10.2",
   "url": "https://github.com/HenryNugraha/Hestia",
   "download": [
-    "https://hestia.hnawc.com/binary/1.10.1/hestia.exe",
-    "https://github.com/HenryNugraha/Hestia/releases/download/1.10.1/hestia.exe"
+    "https://hestia.hnawc.com/binary/1.10.2/hestia.exe",
+    "https://github.com/HenryNugraha/Hestia/releases/download/1.10.2/hestia.exe"
   ],
-  "bytes": 85592064,
-  "sha256": "90d735ab12fe7ecfe0090b4e0a56ccdd122d24bc20443163dc374fa75ee67d1a",
-  "signature": "wKWPkeaNH3WFCT0N0NNnb2WiujbX5gXHlTliT5tdmv/BeY/I0Zp+E8pTQPq96M/iJUyGcEk3yBbsXF6l7qcTAw=="
+  "bytes": 86029824,
+  "sha256": "00051f3c362c28d6e33a643b0bfeaf8e3bfd0fb4e999b947257f61e679dff32f",
+  "signature": "0IsL3x8tPkWYuiqbuiV9SAEA/osqauHh9LldRKs6oN14JYNKIGLY1eMujznnuAb5NFA2VMkS5DQeZmKpyYlCAw=="
 }

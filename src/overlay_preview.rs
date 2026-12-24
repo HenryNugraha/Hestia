@@ -919,6 +919,7 @@ impl eframe::App for OverlayPreview {
         };
         if let Some(keyboard) = &self.keyboard {
             keyboard.set_typing(typing);
+            keyboard.set_on_characters_row(self.samples.row() == layouts::Row::Categories);
             keyboard.set_keys(keys_in_use);
         }
         if let Some(keys) = &mut self.egui_keys {

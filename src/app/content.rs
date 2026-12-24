@@ -4,10 +4,10 @@ use crate::model::{ContentSurveyQuestion, L10n, a, l10n, q};
 // Add empty string "" to skip a language.
 
 pub(crate) const WHATS_NEW_DATE: L10n = l10n(
-    "xx yy 2026",
-    "xx yy 2026",
-    "2026年 yy月 xx日",
-    "xx yy 2026",
+    "24 December 2026",
+    "24 Desember 2026",
+    "2026年 12月 24日",
+    "24 декабря 2026",
 );
 pub(crate) const WHATS_NEW_HIGHLIGHTS: &[L10n] = &[
     l10n(
@@ -15,25 +15,29 @@ pub(crate) const WHATS_NEW_HIGHLIGHTS: &[L10n] = &[
             "Added a new overlay feature on supported games\n",
             "▸ Press ALT+H to bring the overlay up\n",
             "▸ Navigate characters & mods with ASWD\n",
-            "▸ Space or SHIFT+Space to enable/disable mods",
+            "▸ Space or SHIFT+Space to enable/disable mods\n",
+            "▸ Can be minimized to the corner of the screen",
         ),
         concat!(
             "Menambahkan fitur overlay baru pada game yang didukung\n",
             "▸ Tekan ALT+H untuk menampilkan overlay\n",
             "▸ Navigasi pilihan karakter & mod dengan ASWD\n",
-            "▸ Tekan Space atau SHIFT+Space untuk mengaktifkan/menonaktifkan mod",
+            "▸ Tekan Space atau SHIFT+Space untuk mengaktifkan/menonaktifkan mod\n",
+            "▸ Dapat dikecilkan ke pojok layar",
         ),
         concat!(
             "在受支持的游戏中新增游戏内浮层功能\n",
             "▸ 按 ALT+H 打开浮层\n",
             "▸ 使用 ASWD 在角色和模组列表中移动\n",
-            "▸ 按 Space 或 SHIFT+Space 启用/禁用模组",
+            "▸ 按 Space 或 SHIFT+Space 启用/禁用模组\n",
+            "▸ 可以最小化到屏幕角落",
         ),
         concat!(
             "В поддерживаемых играх появился внутриигровой оверлей\n",
             "▸ Нажмите ALT+H, чтобы открыть оверлей\n",
             "▸ Перемещайтесь по спискам персонажей и модов с помощью ASWD\n",
-            "▸ Нажимайте Space или SHIFT+Space, чтобы включать и отключать моды",
+            "▸ Нажимайте Space или SHIFT+Space, чтобы включать и отключать моды\n",
+            "▸ Можно свернуть в угол экрана",
         ),
     ),
     l10n(
@@ -71,6 +75,12 @@ pub(crate) const WHATS_NEW_HIGHLIGHTS: &[L10n] = &[
         "Menyempurnakan algoritma deteksi pembaruan mod",
         "改进了模组更新检测算法",
         "Улучшен алгоритм обнаружения обновлений модов",
+    ),
+    l10n(
+        "Various bug fixes",
+        "Berbagai perbaikan bug",
+        "各种错误修复",
+        "Различные исправления ошибок",
     ),
 ];
 
