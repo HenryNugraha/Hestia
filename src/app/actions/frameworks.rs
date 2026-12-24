@@ -283,6 +283,31 @@ fn add_framework_namespaces(record: &mut FrameworkRecord, namespaces: &[String])
     }
 }
 
+fn new_skipped_framework_record(
+    folder_name: String,
+    linked: bool,
+    hestia_installed: bool,
+) -> FrameworkRecord {
+    FrameworkRecord {
+        name: folder_name,
+        own_page: linked,
+        // A copy Hestia installed itself is not one the user left in place by hand.
+        left_as_found: !linked && !hestia_installed,
+        ..Default::default()
+    }
+}
+
+fn unfollowed_framework_arrival_outcome(
+    record: &FrameworkRecord,
+    inside_check: frameworks::InsideCheck,
+) -> FrameworkArrivalOutcome {
+    if record.left_as_found && inside_check == frameworks::InsideCheck::Newer {
+        FrameworkArrivalOutcome::AskUser
+    } else {
+        FrameworkArrivalOutcome::Skip(FrameworkCopyState::NotNewer)
+    }
+}
+
 fn framework_outcome_from_checksum_and_names(
     record: &FrameworkRecord,
     file: &gamebanana::ModFile,
@@ -1336,11 +1361,12 @@ impl HestiaApp {
         let Some(existing) = self.state.mods.iter().find(|entry| entry.id == existing_id) else {
             return not_newer;
         };
-        let Some(record) =
-            mod_framework_record(existing).filter(|record| record.follows_outfit_pages())
-        else {
+        let Some(record) = mod_framework_record(existing) else {
             return not_newer;
         };
+        if !record.follows_outfit_pages() {
+            return unfollowed_framework_arrival_outcome(record, inside_check);
+        }
         let held = existing
             .source
             .as_ref()
@@ -1572,15 +1598,16 @@ impl HestiaApp {
                 .source
                 .as_ref()
                 .is_some_and(|source| source.gamebanana.is_some());
+            let hestia_installed = existing
+                .source
+                .as_ref()
+                .is_some_and(|source| source.history.installed_at.is_some());
             let record = existing
                 .source
                 .get_or_insert_with(ModSourceData::default)
                 .framework
-                .get_or_insert_with(|| FrameworkRecord {
-                    name: folder_name,
-                    own_page: linked,
-                    left_as_found: !linked,
-                    ..Default::default()
+                .get_or_insert_with(|| {
+                    new_skipped_framework_record(folder_name, linked, hestia_installed)
                 });
             add_framework_namespaces(record, &namespaces);
             if let Some((page_id, is_tool)) = source.page {

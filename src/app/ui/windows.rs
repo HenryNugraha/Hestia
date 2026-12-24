@@ -218,6 +218,8 @@ fn paint_dashed_line(ui: &egui::Ui, start: egui::Pos2, end: egui::Pos2, color: C
     }
 }
 
+const SHOW_ONE_CLICK_ARRIVAL_SETTING: bool = false;
+
 const ORANGE_BUTTON_FILLS: [Color32; 3] = [
     Color32::from_rgb(180, 78, 35),
     Color32::from_rgb(198, 88, 41),
@@ -3020,27 +3022,27 @@ impl HestiaApp {
                             add_control(ui);
                         };
                         let behavior_left_column_needed = |ui: &Ui| {
-                            settings_column_width(
-                                ui,
-                                &[
-                                    text.new_mod_install_state(),
-                                    text.when_launching_game(),
-                                    text.on_one_click_install(),
-                                ],
-                                &[
-                                    text.mod_install_state(ModInstallState::Enabled),
-                                    text.mod_install_state(ModInstallState::Disabled),
-                                    text.mod_install_state(ModInstallState::Auto),
-                                    text.library_category_display_mode(LibraryCategoryDisplayMode::Folders),
-                                    text.library_category_display_mode(LibraryCategoryDisplayMode::GroupedSections),
-                                    text.library_category_display_mode(LibraryCategoryDisplayMode::StatusSections),
-                                    text.launch_behavior(LaunchBehavior::DoNothing),
-                                    text.launch_behavior(LaunchBehavior::Minimize),
-                                    text.launch_behavior(LaunchBehavior::Exit),
+                            let mut labels =
+                                vec![text.new_mod_install_state(), text.when_launching_game()];
+                            let mut values = vec![
+                                text.mod_install_state(ModInstallState::Enabled),
+                                text.mod_install_state(ModInstallState::Disabled),
+                                text.mod_install_state(ModInstallState::Auto),
+                                text.library_category_display_mode(LibraryCategoryDisplayMode::Folders),
+                                text.library_category_display_mode(LibraryCategoryDisplayMode::GroupedSections),
+                                text.library_category_display_mode(LibraryCategoryDisplayMode::StatusSections),
+                                text.launch_behavior(LaunchBehavior::DoNothing),
+                                text.launch_behavior(LaunchBehavior::Minimize),
+                                text.launch_behavior(LaunchBehavior::Exit),
+                            ];
+                            if SHOW_ONE_CLICK_ARRIVAL_SETTING {
+                                labels.push(text.on_one_click_install());
+                                values.extend([
                                     text.one_click_arrival(OneClickArrival::BringToFront),
                                     text.one_click_arrival(OneClickArrival::StayWhereItIs),
-                                ],
-                            )
+                                ]);
+                            }
+                            settings_column_width(ui, &labels, &values)
                         };
                         let behavior_right_column_needed = |ui: &Ui| {
                             settings_column_width(
@@ -3100,21 +3102,23 @@ impl HestiaApp {
                                                 });
                                         },
                                     );
-                                    ui.add_space(8.0);
-                                    setting_block(
-                                        ui,
-                                        text.on_one_click_install(),
-                                        &mut |ui| {
-                                            egui::ComboBox::from_id_salt("one_click_arrival")
-                                                .selected_text(text.one_click_arrival(self.state.static_prefs.one_click_arrival))
-                                                .show_ui(ui, |ui| {
-                                                    ui.selectable_value(&mut self.state.static_prefs.one_click_arrival, OneClickArrival::BringToFront, text.one_click_arrival(OneClickArrival::BringToFront));
-                                                    ui.selectable_value(&mut self.state.static_prefs.one_click_arrival, OneClickArrival::StayWhereItIs, text.one_click_arrival(OneClickArrival::StayWhereItIs));
-                                                })
-                                                .response
-                                                .on_hover_text(text.one_click_arrival_tooltip());
-                                        },
-                                    );
+                                    if SHOW_ONE_CLICK_ARRIVAL_SETTING {
+                                        ui.add_space(8.0);
+                                        setting_block(
+                                            ui,
+                                            text.on_one_click_install(),
+                                            &mut |ui| {
+                                                egui::ComboBox::from_id_salt("one_click_arrival")
+                                                    .selected_text(text.one_click_arrival(self.state.static_prefs.one_click_arrival))
+                                                    .show_ui(ui, |ui| {
+                                                        ui.selectable_value(&mut self.state.static_prefs.one_click_arrival, OneClickArrival::BringToFront, text.one_click_arrival(OneClickArrival::BringToFront));
+                                                        ui.selectable_value(&mut self.state.static_prefs.one_click_arrival, OneClickArrival::StayWhereItIs, text.one_click_arrival(OneClickArrival::StayWhereItIs));
+                                                    })
+                                                    .response
+                                                    .on_hover_text(text.one_click_arrival_tooltip());
+                                            },
+                                        );
+                                    }
                                 });
                                 ui.vertical(|ui| {
                                     setting_block(

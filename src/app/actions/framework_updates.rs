@@ -1275,6 +1275,41 @@ mod framework_decision_tests {
         }
     }
 
+    #[test]
+    fn skipping_onto_an_unrecorded_copy_only_leaves_hand_placed_copies_as_found() {
+        assert!(new_skipped_framework_record("EFMITTL".into(), false, true).follows_outfit_pages());
+        assert!(new_skipped_framework_record("EFMITTL".into(), false, false).left_as_found);
+        let linked = new_skipped_framework_record("EFMITTL".into(), true, false);
+        assert!(linked.own_page && !linked.left_as_found);
+    }
+
+    #[test]
+    fn a_hand_placed_copy_asks_before_a_newer_one_replaces_it() {
+        let mut left = framework_record(Vec::new());
+        left.left_as_found = true;
+        assert!(matches!(
+            unfollowed_framework_arrival_outcome(&left, frameworks::InsideCheck::Newer),
+            FrameworkArrivalOutcome::AskUser
+        ));
+        for check in [
+            frameworks::InsideCheck::SameOrOlder,
+            frameworks::InsideCheck::CannotTell,
+            frameworks::InsideCheck::DifferentFramework,
+        ] {
+            assert!(matches!(
+                unfollowed_framework_arrival_outcome(&left, check),
+                FrameworkArrivalOutcome::Skip(FrameworkCopyState::NotNewer)
+            ));
+        }
+
+        let mut own_page = framework_record(Vec::new());
+        own_page.own_page = true;
+        assert!(matches!(
+            unfollowed_framework_arrival_outcome(&own_page, frameworks::InsideCheck::Newer),
+            FrameworkArrivalOutcome::Skip(FrameworkCopyState::NotNewer)
+        ));
+    }
+
     fn framework_mod(id: &str, game_id: &str, record: FrameworkRecord) -> ModEntry {
         ModEntry {
             id: id.to_string(),

@@ -1542,6 +1542,18 @@ pub struct ModSourceData {
     pub imported_archive: Option<ImportedArchive>,
 }
 
+impl ModSourceData {
+    /// Early 1.10.1 builds could mark a framework copy Hestia had installed as "left as
+    /// found", which stopped it from ever following newer copies from outfit pages.
+    pub fn repair_framework_left_as_found(&mut self) {
+        if self.history.installed_at.is_some()
+            && let Some(record) = self.framework.as_mut()
+        {
+            record.left_as_found = false;
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash)]
 pub struct ImportedArchive {
     pub md5: String,
@@ -3937,6 +3949,29 @@ mod framework_record_tests {
         assert_eq!(bare.name, "NeonRookieFX");
         assert!(bare.pages.is_empty() && bare.namespaces.is_empty() && bare.came_from.is_none());
         assert!(bare.follows_outfit_pages());
+    }
+
+    #[test]
+    fn repair_clears_left_as_found_only_on_copies_hestia_installed() {
+        let left = || FrameworkRecord {
+            name: "EFMITTL".to_string(),
+            left_as_found: true,
+            ..FrameworkRecord::default()
+        };
+        let mut hand_placed = ModSourceData {
+            framework: Some(left()),
+            ..ModSourceData::default()
+        };
+        hand_placed.repair_framework_left_as_found();
+        assert!(hand_placed.framework.as_ref().unwrap().left_as_found);
+
+        let mut installed = ModSourceData {
+            framework: Some(left()),
+            ..ModSourceData::default()
+        };
+        installed.history.installed_at = Some(Utc::now());
+        installed.repair_framework_left_as_found();
+        assert!(installed.framework.as_ref().unwrap().follows_outfit_pages());
     }
 
     #[test]

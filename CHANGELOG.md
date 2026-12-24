@@ -3,13 +3,16 @@
 ## [1.10.2-alpha] - 2026-xx-xx
 
 ### Added
-
+- Added minimize button on the overlay window.
 
 ### Fixed
-
+- Fixed frameworks installed by Hestia (e.g., EFMITTL) being treated as manually installed, which caused newer copies from outfit mods to be skipped.
 
 ### Changed
-
+- Polished the overlay window behavior.
+- Overlay window now shows the translated description when possible.
+- Changed the default behavior of update checking on disabled and archived mods to on.
+- Now scans mods for update every hour while Hestia is open.
 
 ## [1.10.1] - 2026-11-15
 

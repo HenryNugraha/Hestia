@@ -101,13 +101,22 @@ impl DecodeQueue {
         true
     }
 
+    fn bring_forward(&self, path: &Path) {
+        let mut state = self.state.lock().expect("thumbnail queue lock poisoned");
+        if let Some(index) = state.demand.iter().position(|queued| queued == path)
+            && let Some(queued) = state.demand.remove(index)
+        {
+            state.demand.push_back(queued);
+        }
+    }
+
     fn pop_blocking(&self) -> Option<PathBuf> {
         let mut state = self.state.lock().expect("thumbnail queue lock poisoned");
         loop {
             if state.stopped {
                 return None;
             }
-            if let Some(path) = state.demand.pop_front() {
+            if let Some(path) = state.demand.pop_back() {
                 return Some(path);
             }
             if let Some(path) = state.speculative.pop_front() {
@@ -281,7 +290,10 @@ impl ThumbnailCache {
                 }
                 return None;
             }
-            Some(CacheEntry::Pending(Priority::Demand)) => return None,
+            Some(CacheEntry::Pending(Priority::Demand)) => {
+                self.queue.bring_forward(path);
+                return None;
+            }
             Some(&CacheEntry::Failed { retry_at }) => {
                 let now = Instant::now();
                 if now < retry_at {
@@ -572,6 +584,22 @@ mod tests {
     }
 
     #[test]
+    fn pictures_on_screen_load_before_ones_scrolled_past() {
+        let mut cache = cache_without_worker(None);
+        let ctx = egui::Context::default();
+        for path in ["first", "passed", "stopped-on"] {
+            assert!(cache.get(&ctx, Path::new(path)).is_none());
+        }
+        assert_eq!(
+            cache.queue.pop_blocking(),
+            Some(PathBuf::from("stopped-on"))
+        );
+        assert!(cache.get(&ctx, Path::new("first")).is_none());
+        assert_eq!(cache.queue.pop_blocking(), Some(PathBuf::from("first")));
+        assert_eq!(cache.queue.pop_blocking(), Some(PathBuf::from("passed")));
+    }
+
+    #[test]
     fn evicted_speculative_entry_can_be_requeued_on_revisit() {
         let mut cache = cache_without_worker(None);
         let ctx = egui::Context::default();
@@ -582,11 +610,11 @@ mod tests {
         assert!(cache.get(&ctx, Path::new("visible-now")).is_none());
         assert!(!cache.entries.contains_key(Path::new("nearby-0")));
         assert!(cache.get(&ctx, Path::new("nearby-0")).is_none());
+        assert_eq!(cache.queue.pop_blocking(), Some(PathBuf::from("nearby-0")));
         assert_eq!(
             cache.queue.pop_blocking(),
             Some(PathBuf::from("visible-now"))
         );
-        assert_eq!(cache.queue.pop_blocking(), Some(PathBuf::from("nearby-0")));
     }
 
     #[test]
@@ -758,15 +786,14 @@ mod tests {
                 },
             );
         });
-        for path in ["broken.png", "fine.png"] {
-            queue.push(PathBuf::from(path), Priority::Demand);
-        }
+        queue.push(PathBuf::from("broken.png"), Priority::Demand);
         let wait = Duration::from_secs(10);
         let broken = receiver
             .recv_timeout(wait)
             .expect("the broken picture's result");
         assert_eq!(broken.path, Path::new("broken.png"));
         assert!(broken.image.unwrap_err().contains("crashed"));
+        queue.push(PathBuf::from("fine.png"), Priority::Demand);
         let fine = receiver
             .recv_timeout(wait)
             .expect("the next picture's result");

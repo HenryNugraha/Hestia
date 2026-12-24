@@ -2122,8 +2122,8 @@ impl Layouts {
             self.show_category_grid(ui, strip_rect, &visible_indices, wheel, overlay_opacity);
             return;
         }
-        if let Some(index) = wheel.and_then(|direction| {
-            next_visible_category(&visible_indices, self.selected_category, direction)
+        if let Some(index) = wheel.and_then(|steps| {
+            visible_category_after_steps(&visible_indices, self.selected_category, steps)
         }) {
             self.select_category(index);
         }
@@ -3249,6 +3249,7 @@ impl Layouts {
             return None;
         }
         let now = ui.input(|input| input.time);
+        let every_notch_counts = self.character_layout == OverlayCharacterLayout::Carousel;
         let mut consumed_wheel = false;
         ui.input_mut(|input| {
             input.events.retain(|event| {
@@ -3266,7 +3267,15 @@ impl Layouts {
                 }
                 consumed_wheel = true;
                 if *phase == egui::TouchPhase::Move {
-                    self.category_wheel_accum += wheel_units(*unit, delta.y);
+                    let turned = if every_notch_counts {
+                        wheel_notches(*unit, delta.y)
+                    } else {
+                        wheel_units(*unit, delta.y)
+                    };
+                    if every_notch_counts && turned * self.category_wheel_accum < 0.0 {
+                        self.category_wheel_accum = 0.0;
+                    }
+                    self.category_wheel_accum += turned;
                 }
                 false
             });
@@ -3289,6 +3298,11 @@ impl Layouts {
         }
         if now - self.category_wheel_last_event_at > WHEEL_IDLE_RESET_SECS {
             self.category_wheel_accum = 0.0;
+        }
+        if every_notch_counts {
+            let notches = self.category_wheel_accum.trunc();
+            self.category_wheel_accum -= notches;
+            return (notches != 0.0).then_some(-notches as i32);
         }
         if self.category_wheel_accum.abs() < 1.0
             || now - self.category_wheel_last_step_at < WHEEL_STEP_COOLDOWN_SECS
@@ -3392,6 +3406,26 @@ fn wheel_units(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
         egui::MouseWheelUnit::Point => (delta_y / WHEEL_POINTS_PER_STEP).clamp(-1.0, 1.0),
         egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => delta_y.signum(),
     }
+}
+
+fn wheel_notches(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
+    match unit {
+        egui::MouseWheelUnit::Point => delta_y / WHEEL_POINTS_PER_STEP,
+        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => delta_y,
+    }
+}
+
+fn visible_category_after_steps(
+    visible_indices: &[usize],
+    selected_category: usize,
+    steps: i32,
+) -> Option<usize> {
+    let next = next_visible_category(visible_indices, selected_category, steps)?;
+    let position = visible_indices.iter().position(|&index| index == next)?;
+    let target = position
+        .saturating_add_signed((steps - steps.signum()) as isize)
+        .min(visible_indices.len() - 1);
+    visible_indices.get(target).copied()
 }
 
 fn next_visible_category(
@@ -4239,6 +4273,19 @@ mod tests {
     }
 
     #[test]
+    fn several_steps_skip_filtered_categories_and_stop_at_the_ends() {
+        let visible = vec![1, 4, 8, 9];
+        assert_eq!(visible_category_after_steps(&visible, 1, 1), Some(4));
+        assert_eq!(visible_category_after_steps(&visible, 1, 2), Some(8));
+        assert_eq!(visible_category_after_steps(&visible, 1, 30), Some(9));
+        assert_eq!(visible_category_after_steps(&visible, 9, -2), Some(4));
+        assert_eq!(visible_category_after_steps(&visible, 8, -30), Some(1));
+        assert_eq!(visible_category_after_steps(&visible, 9, 3), None);
+        assert_eq!(visible_category_after_steps(&visible, 3, 2), Some(8));
+        assert_eq!(visible_category_after_steps(&[], 3, 2), None);
+    }
+
+    #[test]
     fn carousel_focus_stops_at_boundaries_without_wrapping() {
         assert_eq!(next_focus_index(3, 0, -1), 0);
         assert_eq!(next_focus_index(3, 2, 1), 2);
@@ -4764,6 +4811,37 @@ mod tests {
         run_layout_frame(&context, &mut layouts, size, 2.1, click(cell(2.0)), true);
         assert_eq!(layouts.selected_category, 9);
         assert_eq!(layouts.category_grid_row, 1);
+    }
+
+    #[test]
+    fn a_fast_spin_over_the_characters_counts_every_notch() {
+        let mut layouts = test_layouts(40);
+        let context = egui::Context::default();
+        let size = Vec2::new(560.0, 344.0);
+        let strip = egui::pos2(280.0, 300.0);
+        let mut spin = |time: f64, notches: f32| {
+            run_layout_frame(
+                &context,
+                &mut layouts,
+                size,
+                time,
+                wheel_events(strip, notches),
+                true,
+            );
+            layouts.selected_category
+        };
+
+        for notch in 1..=10_usize {
+            assert_eq!(spin(1.0 + notch as f64 * 0.02, -1.0), notch);
+        }
+        assert_eq!(spin(1.22, -3.0), 13, "several notches in one event");
+        assert_eq!(spin(1.24, 1.0), 12, "turning back");
+        for quarter in 0..3 {
+            assert_eq!(spin(1.26 + quarter as f64 * 0.01, -0.25), 12);
+        }
+        assert_eq!(spin(1.29, -0.25), 13, "four quarters make one notch");
+        assert_eq!(spin(1.31, -100.0), 39);
+        assert_eq!(spin(1.33, 1.0), 38);
     }
 
     #[test]

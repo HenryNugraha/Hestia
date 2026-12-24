@@ -108,6 +108,7 @@ pub(super) enum InstallNews {
 pub(super) struct GameBanana {
     enabled: bool,
     lists: HashMap<ListKey, List>,
+    last_wanted: Option<ListKey>,
     characters: Characters,
     installs: HashMap<u64, Install>,
     questions_asked: u64,
@@ -131,6 +132,10 @@ impl GameBanana {
         if !self.enabled {
             return false;
         }
+        let just_arrived = self.last_wanted.as_ref() != Some(key);
+        if just_arrived {
+            self.last_wanted = Some(key.clone());
+        }
         let Some(list) = self.lists.get_mut(key) else {
             self.lists.insert(
                 key.clone(),
@@ -143,6 +148,10 @@ impl GameBanana {
             return true;
         };
         match list.status {
+            Status::Settling(_) if just_arrived => {
+                list.status = Status::Settling(now + SETTLE_SECS);
+                return false;
+            }
             Status::Settling(at) if now >= at => {}
             Status::More => {}
             _ => return false,
@@ -451,6 +460,22 @@ mod tests {
         assert_eq!(list.status_card(), None);
         gamebanana.want(&key(""), 0.8);
         assert!(gamebanana.take_requests().is_empty(), "no more pages");
+    }
+
+    #[test]
+    fn scrolling_back_past_a_list_does_not_ask_for_it() {
+        let mut gamebanana = GameBanana::default();
+        gamebanana.set_enabled(true);
+        let sweep = [("a", 0.0), ("b", 0.05), ("c", 0.1), ("b", 0.6), ("a", 0.65)];
+        for (query, time) in sweep {
+            gamebanana.want(&key(query), time);
+        }
+        assert!(gamebanana.take_requests().is_empty());
+        gamebanana.want(&key("a"), 1.0);
+        assert!(matches!(
+            &gamebanana.take_requests()[..],
+            [FromOverlay::Browse(Browse { query, .. })] if query == "a"
+        ));
     }
 
     #[test]

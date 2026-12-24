@@ -1338,6 +1338,9 @@ fn hydrate_from_existing_state(discovered: &mut ModEntry, state: &AppState) {
         discovered.update_state = existing.update_state;
         migrate_legacy_disabled_baseline(discovered);
     }
+    if let Some(source) = discovered.source.as_mut() {
+        source.repair_framework_left_as_found();
+    }
 }
 
 fn write_portable_metadata(mod_entry: &ModEntry) -> Result<()> {
